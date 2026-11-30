@@ -1,4 +1,4 @@
-import { appendEmailAfterSeriesTip, mergeLegacyWithTeamNav, mergeManagedTeamPointsWithLegacy, mergeNavSeriesWithEmail, preferCustodianEmailOverUnitOnlyManual, dropManualSeriesDisjointFromCustodian, isFofUnderlyingValuationEmailRow, selectEmailNavSeriesRows, dedupeLegacyNavRowsByDate, emailRowMatchesFund, collectFundNameAliases, isPostInvestmentVirtualNavEmail, preferEmailNavRow, sanitizeMisassignedUnitNavRows } from "../lib/server/email-nav-query.ts"
+import { appendEmailAfterSeriesTip, mergeLegacyWithTeamNav, mergeManagedTeamPointsWithLegacy, mergeNavSeriesWithEmail, preferCustodianEmailOverUnitOnlyManual, dropManualSeriesDisjointFromCustodian, isFofUnderlyingValuationEmailRow, selectEmailNavSeriesRows, dedupeLegacyNavRowsByDate, emailRowMatchesFund, collectFundNameAliases, isPostInvestmentVirtualNavEmail, preferEmailNavRow, sanitizeMisassignedUnitNavRows, shouldPreferValuationHistoryOverEmailNav, isValuationFallbackNavPoint } from "../lib/server/email-nav-query.ts"
 import {
   enrichReturnNavSeries,
   calcDailyReturnPctFromHistory,
@@ -5372,4 +5372,45 @@ function testSvl369CollapsedTailKeepsRebaseGap() {
   assert("SVL369 07-17 复权 above 累计", d17 && parseFloat(d17.cumulative_nav) >= parseFloat(d17.cum_nav_withdrawal) - 0.001)
 }
 testSvl369CollapsedTailKeepsRebaseGap()
+
+// SEG576: a short custody 估值表 email series must not replace a longer
+// FOF-holding NAV history on the product page.
+assert(
+  "valuation-only email without 火富牛 prefers FOF history",
+  shouldPreferValuationHistoryOverEmailNav(0, [
+    {
+      source: "attachment_valuation_table",
+      subject: "华泰证券_估值表报表_20261122-20261128_四级科目",
+      attachment_filename: "华泰证券_估值表_SEG576_铭泓泰德日立私募证券投资基金_20261125_四级科目.xls",
+    },
+  ]),
+)
+assert(
+  "净值表 email is not treated as valuation-only fallback",
+  !shouldPreferValuationHistoryOverEmailNav(0, [
+    {
+      source: "attachment_nav_table",
+      subject: "铭泓泰德日立私募证券投资基金每日净值表",
+      attachment_filename: "SEG576净值表.xlsx",
+    },
+  ]),
+)
+assert(
+  "火富牛 / platform series keeps priority over 估值表 email",
+  !shouldPreferValuationHistoryOverEmailNav(56, [
+    {
+      source: "attachment_valuation_table",
+      subject: "华泰证券_估值表报表_20261122-20261128_四级科目",
+      attachment_filename: "华泰证券_估值表_SEG576_铭泓泰德日立私募证券投资基金_20261125_四级科目.xls",
+    },
+  ]),
+)
+assert(
+  "Huatai 估值表 zip filename is a valuation fallback point",
+  isValuationFallbackNavPoint({
+    source: "attachment_valuation_table",
+    subject: "华泰证券_估值表报表_20261122-20261128_四级科目",
+    attachment_filename: "华泰证券_估值表报表_20261122-20261128_四级科目.zip::华泰证券_估值表_SEG576_铭泓泰德日立私募证券投资基金_20261123_四级科目.xls",
+  }),
+)
 

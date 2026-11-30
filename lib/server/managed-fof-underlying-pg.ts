@@ -1851,8 +1851,14 @@ export async function loadFundValuationNavFallbackSeries(
   )
   for (const row of custodyRows) {
     const nav = parseFloat(row.unit_nav)
-    // Custody unit NAV is authoritative for that product's own 估值表.
-    if (Number.isFinite(nav) && nav > 0) addPoint(row.valuation_date, nav, 50)
+    // Custody 估值表 fills dates that FOF holdings do not already have.
+    // Do not overwrite a parent 市价 (SEG576: Huatai 单位净值 1.0168 vs
+    // 荣熙共赢 holding price 1.0134 on 2026-11-25). Same append-if-missing
+    // rule as ops_fof_underlying_valuation_nav_history.
+    const date = row.valuation_date.slice(0, 10)
+    if (Number.isFinite(nav) && nav > 0 && !byDate.has(date)) {
+      addPoint(row.valuation_date, nav, 50)
+    }
   }
 
   return [...byDate.entries()]

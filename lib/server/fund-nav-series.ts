@@ -7,6 +7,7 @@ import {
   appendEmailAfterSeriesTip,
   mergeNavSeriesWithEmail,
   recomputeNavPriceChanges,
+  shouldPreferValuationHistoryOverEmailNav,
   type LegacyNavRow,
 } from "@/lib/server/email-nav-query"
 import { lookupManagedProductOverride } from "@/lib/server/managed-product-beian"
@@ -110,14 +111,25 @@ async function listFamilyCodesWithNav(beianHao: string): Promise<string[]> {
 }
 
 const FAMILY_NAV_BORROWED = Symbol.for("market.shareClassFamilyNavBorrowed")
+const VALUATION_FALLBACK_ONLY = Symbol.for("market.valuationFallbackOnlyNav")
 
 /** True when this series was copied from a parent/sibling because this share class has no rows. */
 export function seriesBorrowedFromShareClassFamily(rows: LegacyNavRow[]): boolean {
   return Boolean((rows as unknown as Record<symbol, boolean>)[FAMILY_NAV_BORROWED])
 }
 
+/** True when the merged series came only from 估值表 email NAV, not 火富牛 / 净值表. */
+export function seriesIsValuationFallbackOnly(rows: LegacyNavRow[]): boolean {
+  return Boolean((rows as unknown as Record<symbol, boolean>)[VALUATION_FALLBACK_ONLY])
+}
+
 function markShareClassFamilyNavBorrowed(rows: LegacyNavRow[]): LegacyNavRow[] {
   Object.defineProperty(rows, FAMILY_NAV_BORROWED, { value: true, enumerable: false })
+  return rows
+}
+
+function markValuationFallbackOnly(rows: LegacyNavRow[]): LegacyNavRow[] {
+  Object.defineProperty(rows, VALUATION_FALLBACK_ONLY, { value: true, enumerable: false })
   return rows
 }
 
@@ -191,6 +203,11 @@ async function loadMergedNavRows(
     loadEmailNavSeries(beian_hao, product_name, short_name || null, extraNames),
   ])
 
+  const valuationFallbackOnly = shouldPreferValuationHistoryOverEmailNav(
+    legacyRows.length,
+    emailRows,
+  )
+
   let navSeries = mergeNavSeriesWithEmail(legacyRows, emailRows, fundContext)
 
   const managedOverride =
@@ -213,7 +230,8 @@ async function loadMergedNavRows(
   }
 
   if (!effectiveManagedOverride) {
-    return applyFundNavCorrectionToLegacyRows(navSeries, fundContext)
+    const corrected = applyFundNavCorrectionToLegacyRows(navSeries, fundContext)
+    return valuationFallbackOnly ? markValuationFallbackOnly(corrected) : corrected
   }
 
   try {
@@ -281,13 +299,17 @@ async function loadMergedNavRows(
       short_name,
       { excludeType6: true },
     )
-    return applyFundNavCorrectionToLegacyRows(
+    const merged = applyFundNavCorrectionToLegacyRows(
       mergeNavSeriesWithEmail(legacyNoType6, emailRows, fundContext),
       fundContext,
     )
+    return valuationFallbackOnly && legacyNoType6.length === 0
+      ? markValuationFallbackOnly(merged)
+      : merged
   } catch (err) {
     console.error("[loadMergedNavRows] managed product nav failed:", err)
-    return applyFundNavCorrectionToLegacyRows(navSeries, fundContext)
+    const corrected = applyFundNavCorrectionToLegacyRows(navSeries, fundContext)
+    return valuationFallbackOnly ? markValuationFallbackOnly(corrected) : corrected
   }
 }
 
@@ -386,6 +408,12 @@ export async function loadMergedFundNavRows(
     filled.filter((row) => isChinaTradingDay(row.price_date.slice(0, 10))),
   )
   if (own.length === 0 && rows.length > 0) markShareClassFamilyNavBorrowed(rows)
+  if (
+    seriesIsValuationFallbackOnly(own)
+    && !seriesBorrowedFromShareClassFamily(rows)
+  ) {
+    markValuationFallbackOnly(rows)
+  }
   return rows
 }
 

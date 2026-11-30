@@ -11,6 +11,7 @@ import { query } from "@/lib/db"
 import { isChinaTradingDay } from "@/lib/server/china-trading-calendar"
 import {
   loadMergedFundNavRows,
+  seriesIsValuationFallbackOnly,
 } from "@/lib/server/fund-nav-series"
 import { resolveRouteFundId } from "@/lib/server/fof-underlying-query"
 import {
@@ -616,8 +617,17 @@ export async function loadDetailNavSeriesFast(opts: {
     && Boolean(latestSeriesDate)
     && calendarDaysBetween(asOfDate, latestSeriesDate) >= VALUATION_EXTEND_MIN_GAP_DAYS
 
+  // A 估值表-only email series (no 火富牛 / 净值表) must not skip the FOF-holding
+  // history fallback. SEG576 wrote 5 custody 估值表 days and hid 2026-09-01 onward.
+  const valuationFallbackOnly = seriesIsValuationFallbackOnly(navSeries)
+
   // Hot path: covers list-cache tip and not a candidate for holdings-only valuation extend.
-  if (navSeries.length > 0 && !behindCache && !mayNeedStaleValuationExtend) {
+  if (
+    navSeries.length > 0
+    && !valuationFallbackOnly
+    && !behindCache
+    && !mayNeedStaleValuationExtend
+  ) {
     return navSeries
   }
 
@@ -637,7 +647,7 @@ export async function loadDetailNavSeriesFast(opts: {
 
   try {
     // Non-empty merge behind cache and/or far behind FOF 估值表 holdings.
-    if (navSeries.length > 0 && (behindCache || mayNeedStaleValuationExtend)) {
+    if (navSeries.length > 0 && !valuationFallbackOnly && (behindCache || mayNeedStaleValuationExtend)) {
       const targetedFallback = await loadFundValuationNavFallbackSeries(
         beian_hao,
         product_name,
@@ -683,10 +693,11 @@ export async function loadDetailNavSeriesFast(opts: {
       )
     }
 
-    // Empty merge (common for holdings-only FOF underlyings like 赢仕木盛1号).
+    // Empty merge (common for holdings-only FOF underlyings like 赢仕木盛1号),
+    // or a 估值表-only email series that would otherwise hide the longer FOF history.
     // Do NOT call loadManagedUnderlyingNavHistoryIncremental here — when its history
     // table is cold it runs a full-table scan and hangs the detail request.
-    if (navSeries.length === 0) {
+    if (navSeries.length === 0 || valuationFallbackOnly) {
       // 1) Targeted 估值表 first (same source list cache often used; cheap SQL).
       const targetedFallback = await loadFundValuationNavFallbackSeries(
         beian_hao,
@@ -708,8 +719,10 @@ export async function loadDetailNavSeriesFast(opts: {
           mergeNavSeriesWithEmail([], fallback.length > 0 ? fallback : targetedFallback, fundContext),
           fundContext,
         )
-        if (series.length > 0) return series
+        if (series.length > navSeries.length) return series
+        if (series.length > 0 && !valuationFallbackOnly) return series
       }
+      if (valuationFallbackOnly && navSeries.length > 0) return navSeries
 
       // 2) BatchNavResolver for email/type6/legacy — inject targeted points as valuation.
       const resolver = await BatchNavResolver.create([identity], asOfDate)

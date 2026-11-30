@@ -150,6 +150,26 @@ export function isValuationFallbackNavPoint(row: {
 }
 
 /**
+ * True when there is no 火富牛 / type6 / 净值表 series, only 估值表 email NAV.
+ * That short fallback must not hide a longer FOF-holding NAV history on the
+ * product page (SEG576: 5 custody 估值表 days replaced 2026-09-01 onward).
+ */
+export function shouldPreferValuationHistoryOverEmailNav(
+  legacyRowCount: number,
+  emailRows: Array<{
+    source?: string | null
+    subject?: string | null
+    attachment_filename?: string | null
+  }>,
+): boolean {
+  return (
+    legacyRowCount <= 0
+    && emailRows.length > 0
+    && emailRows.every((row) => isValuationFallbackNavPoint(row))
+  )
+}
+
+/**
  * 托管净值邮件: 净值表 / 业绩报酬试算 from the custodian.
  * TA虚拟净值 and 估值表 are not this tier.
  */
