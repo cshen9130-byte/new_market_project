@@ -10,6 +10,7 @@ import { AddToTeamTrackingDialog } from "@/components/ma/add-to-team-tracking-di
 import { FundNavCorrectionRulesDialog } from "@/components/ma/fund-nav-correction-rules-dialog"
 import { SetOperationDateDialog } from "@/components/ma/set-operation-date-dialog"
 import { invalidateTrackingListCache } from "@/lib/client/tracking-list-cache"
+import { isMineTrackingPoolKey } from "@/lib/client/tracking-pools"
 import { Tooltip as UiTooltip, TooltipContent, TooltipTrigger } from "@/components/ma/ui/tooltip"
 import {
   DropdownMenu,
@@ -662,13 +663,17 @@ type MaterialChartMark = {
   filename: string
 }
 
-// Hide any bfl pool/tag on product-page badges and pickers; do not drop membership.
+// Hide bfl and personal (个人跟踪 / 我的跟踪) pools/tags on product-page badges
+// and pickers. Do not drop membership: saving team pools must not remove the fund
+// from those lists.
 function isHiddenProductPageBflLabel(value: string | null | undefined) {
   return (value ?? "").replace(/\s+/g, "").toLowerCase().includes("bfl")
 }
 
 function isHiddenProductPagePool(pool: { pool_key?: string; pool_label?: string; key?: string; label?: string }) {
-  return isHiddenProductPageBflLabel(pool.pool_key ?? pool.key) || isHiddenProductPageBflLabel(pool.pool_label ?? pool.label)
+  const key = pool.pool_key ?? pool.key ?? ""
+  if (isMineTrackingPoolKey(key)) return true
+  return isHiddenProductPageBflLabel(key) || isHiddenProductPageBflLabel(pool.pool_label ?? pool.label)
 }
 
 // ─── Main Page ────────────────────────────────────────────────────────────────

@@ -20,6 +20,23 @@ export function isMineTrackingPoolKey(poolKey: string): boolean {
   return poolKey === "mine_default" || poolKey.startsWith("mine_custom_")
 }
 
+/**
+ * Membership chips on the product page (and other shared team surfaces) may
+ * only show team-scoped pools. Personal lists (scope=mine, 个人跟踪 / 我的跟踪)
+ * stay private. A catalog row later set to scope=team may appear.
+ */
+export function isTeamVisiblePoolMembership(
+  poolKey: string,
+  scope?: string | null,
+): boolean {
+  const key = (poolKey ?? "").trim()
+  if (!key || key.startsWith("__")) return false
+  const normalized = (scope ?? "").trim().toLowerCase()
+  if (normalized === "team") return true
+  if (normalized === "mine") return false
+  return !isMineTrackingPoolKey(key)
+}
+
 export function splitFundPoolMemberships(
   pools: { pool_key: string; pool_label: string }[],
 ): {

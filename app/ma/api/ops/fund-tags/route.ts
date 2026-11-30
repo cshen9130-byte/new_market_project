@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { query } from "@/lib/db"
 import { productCodeAliasFamily } from "@/lib/server/fund-holding-code"
+import { isTeamVisiblePoolMembership } from "@/lib/client/tracking-pools"
 import {
   isKnownCustomPoolKey,
   purgeOrphanedCustomPoolMemberships,
@@ -159,8 +160,8 @@ async function loadPoolMembershipsByBeian(
   }
 
   try {
-    const customRows = await query<{ register_number: string; pool_key: string; label: string | null }>(
-      `SELECT u.register_number, u.pool_key, COALESCE(p.label, '') AS label
+    const customRows = await query<{ register_number: string; pool_key: string; label: string | null; scope: string | null }>(
+      `SELECT u.register_number, u.pool_key, COALESCE(p.label, '') AS label, p.scope AS scope
        FROM user_custom_pool u
        LEFT JOIN tracking_custom_pools p ON p.pool_key = u.pool_key
        WHERE u.register_number = ANY($1::text[])`,
@@ -170,6 +171,8 @@ async function loadPoolMembershipsByBeian(
       const beian = String(row.register_number ?? "").trim().toUpperCase()
       if (!beian) continue
       if (!isKnownCustomPoolKey(row.pool_key, definedPoolKeys)) continue
+      // Product page / shared chips: only team-scoped pools. Leave personal memberships untouched.
+      if (!isTeamVisiblePoolMembership(row.pool_key, row.scope)) continue
       const list = byBeian.get(beian)
       if (!list) continue
       if (list.some((x) => x.pool_key === row.pool_key)) continue

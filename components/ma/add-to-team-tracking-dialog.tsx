@@ -114,7 +114,7 @@ export function AddToTeamTrackingDialog({
       .then((r) => r.json())
       .then((d) => {
         if (!Array.isArray(d?.pools)) return
-        const { teamPools, inMine } = splitFundPoolMemberships(
+        const { teamPools } = splitFundPoolMemberships(
           d.pools.map((p: { pool_key: string; pool_label: string }) => ({
             pool_key: p.pool_key,
             pool_label: p.pool_label,
@@ -127,7 +127,14 @@ export function AddToTeamTrackingDialog({
             return [...merged]
           })
         }
-        if (inMine) setMinePool("mine_default")
+      })
+      .catch(() => {})
+
+    // fund-tags is team-scoped only; personal membership comes from tracked-ids.
+    fetch("/ma/api/tracking-funds/tracked-ids", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d?.mine) && d.mine.includes(beian_hao)) setMinePool("mine_default")
       })
       .catch(() => {})
   }, [open, beian_hao, initialTeamPoolKey])
