@@ -1,8 +1,8 @@
 /**
  * Auto-generated 产品月报 / 产品季报 / 持有期报告 for 团队报告.
  * 月报 and 季报 use the same product universe as 系统周报 (在管产品 + extras),
- * with their own templates and period cadence. 持有期报告 covers the three
- * default products and refreshes daily when NAV moves.
+ * with their own templates and period cadence. 持有期报告 covers a fixed product list
+ * and refreshes daily when NAV moves.
  * Invoked from the nightly auto-weekly ETL script.
  */
 
@@ -60,6 +60,7 @@ export const AUTO_HOLDING_PRODUCTS = [
   { product_name: "荣熙共赢同策略", beian_hao: "380004", week_begin: "2026-02-27" },
   { product_name: "荣熙恒盈2号", beian_hao: "SBAH99", week_begin: "2026-05-12" },
   { product_name: "荣熙共好", beian_hao: "SB0107", week_begin: "2025-09-19" },
+  { product_name: "金舆稳健增长1号FOF", beian_hao: "SCU622", week_begin: "2026-07-29" },
 ] as const
 
 const HOLDING_TEMPLATE_ID = "weekly-track-curve"
