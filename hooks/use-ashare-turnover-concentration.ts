@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react"
 
+import { fetchApiJson } from "@/lib/client/read-api-json"
+
 export type TurnoverConcentrationPoint = {
   date: string
   top1: number
@@ -16,23 +18,25 @@ type ApiResponse = {
   points?: TurnoverConcentrationPoint[]
 }
 
-let cached: { points: TurnoverConcentrationPoint[]; error: string | null } | null = null
-let inflight: Promise<{ points: TurnoverConcentrationPoint[]; error: string | null }> | null = null
+type HookState = {
+  points: TurnoverConcentrationPoint[]
+  error: string | null
+}
 
-async function load() {
+let cached: HookState | null = null
+let inflight: Promise<HookState> | null = null
+
+async function load(): Promise<HookState> {
   if (cached) return cached
   if (!inflight) {
-    inflight = fetch("/ma/api/realtime-quotes/turnover-concentration", { cache: "no-store" })
-      .then(async (res) => {
-        const json = (await res.json()) as ApiResponse
-        if (!res.ok || json.ok === false) throw new Error(json.error || `请求失败 ${res.status}`)
+    inflight = fetchApiJson<ApiResponse>("/ma/api/realtime-quotes/turnover-concentration")
+      .then((json) => {
         cached = { points: json.points || [], error: null }
         return cached
       })
       .catch((err) => {
         const error = err instanceof Error ? err.message : "成交集中度加载失败"
-        if (!cached) cached = { points: [], error }
-        return { points: cached.points, error }
+        return { points: [], error }
       })
       .finally(() => {
         inflight = null

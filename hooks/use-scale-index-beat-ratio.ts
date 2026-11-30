@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react"
 
+import { fetchApiJson } from "@/lib/client/read-api-json"
 import type { ScaleIndexBeatSeries, ScaleIndexFreq } from "@/lib/client/scale-indices"
 
 type ApiResponse = {
@@ -23,19 +24,15 @@ async function loadBeatRatio(freq: ScaleIndexFreq): Promise<HookState> {
   if (hit) return hit
   const pending = inflight.get(freq)
   if (pending) return pending
-  const req = fetch(`/ma/api/realtime-quotes/scale-index-beat-ratio?freq=${freq}`, { cache: "no-store" })
-    .then(async (res) => {
-      const json = (await res.json()) as ApiResponse
-      if (!res.ok || json.ok === false) throw new Error(json.error || `请求失败 ${res.status}`)
+  const req = fetchApiJson<ApiResponse>(`/ma/api/realtime-quotes/scale-index-beat-ratio?freq=${freq}`)
+    .then((json) => {
       const state = { series: json.series || [], error: null }
       cached.set(freq, state)
       return state
     })
     .catch((err) => {
       const error = err instanceof Error ? err.message : "跑赢占比加载失败"
-      const prev = cached.get(freq)
-      if (!prev) cached.set(freq, { series: [], error })
-      return { series: prev?.series ?? [], error }
+      return { series: [], error }
     })
     .finally(() => {
       inflight.delete(freq)

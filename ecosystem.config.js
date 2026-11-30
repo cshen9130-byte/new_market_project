@@ -168,6 +168,9 @@ module.exports = {
       exec_mode: webInstances > 1 ? "cluster" : "fork",
       // Each Next worker can grow under list traffic; restart before OOM on 8G host.
       max_memory_restart: process.env.WEB_MAX_MEMORY || "1400M",
+      // Default kill_timeout is 1600ms. Memory restarts were SIGKILL-ing in-flight
+      // heavy realtime-quotes queries, and nginx then returned an HTML 502.
+      kill_timeout: 40000,
       env: {
         ...sharedEnv,
         // Crons run in new_market_project_worker so next-server stays responsive.
