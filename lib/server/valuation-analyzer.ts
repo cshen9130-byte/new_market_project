@@ -749,6 +749,10 @@ function rowsToObjects(rows: unknown[][], headerRowIndex: number, headerRowCount
           obj.market_weight = numberValue
           break
         case "unrealized_pnl":
+          // Same preference as 成本/市值: keep 本币, and do not let a blank
+          // paired column wipe a value already read from 原币.
+          if (/原币/.test(col.label) && obj.unrealized_pnl != null && Number(obj.unrealized_pnl) !== 0) break
+          if (numberValue === 0 && obj.unrealized_pnl != null && Number(obj.unrealized_pnl) !== 0) break
           obj.unrealized_pnl = numberValue
           obj.net_value_change = numberValue
           break

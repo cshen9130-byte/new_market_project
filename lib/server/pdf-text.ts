@@ -39,6 +39,17 @@ export function pdfParseLoadOptions(buffer: Buffer) {
   }
 }
 
+/** Open a PDF with the same CMap setup as pdf-parse, for callers that need glyph positions. */
+export async function loadPdfjsDocument(buffer: Buffer) {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs")
+  const task = pdfjs.getDocument({
+    ...pdfParseLoadOptions(buffer),
+    data: new Uint8Array(buffer),
+    verbosity: pdfjs.VerbosityLevel?.ERRORS ?? 0,
+  })
+  return task.promise
+}
+
 function formatPdfTables(table: {
   pages?: Array<{ tables?: string[][][] }>
   mergedTables?: string[][][]

@@ -17,6 +17,10 @@ import {
   type ValuationRow,
 } from "@/lib/server/valuation-analyzer"
 import {
+  readPositionedValuationRows,
+  scoreValuationAlignment,
+} from "@/lib/server/valuation-pdf-grid"
+import {
   enrichValuationMetrics,
   type FofUnderlyingMetric,
 } from "@/lib/server/email-valuation-metrics"
@@ -250,13 +254,14 @@ function scanRowsForNav(rows: unknown[][]): { unit: number | null; cum: number |
   let unitLockedFromHeader = false
 
   // Date lives in the workbook header; scanning deep into holdings rewrites it with 到期日 etc.
-  for (let rowIdx = 0; rowIdx < Math.min(rows.length, 120); rowIdx += 1) {
+  // Footer 累计单位净值 can sit past the first 120 rows on a full stock book.
+  for (let rowIdx = 0; rowIdx < rows.length; rowIdx += 1) {
     const row = rows[rowIdx]
     const cells = (row ?? []).map((cell) => String(cell ?? "").trim())
     const joined = cells.join(" ")
     const inHeaderZone = rowIdx < 15
 
-    if (!date) {
+    if (!date && rowIdx < 40) {
       const headerDate = extractValuationDateFromHeaderRow(row ?? [])
       if (headerDate) date = headerDate
       const dateMatch = joined.match(/(?:估值日期|净值日期)\s*[：:]\s*(\d{4}[-/.年]?\d{1,2}[-/.月]?\d{1,2})/)
@@ -268,7 +273,7 @@ function scanRowsForNav(rows: unknown[][]): { unit: number | null; cum: number |
 
     // Skip prior-day NAV labels entirely (昨日单位净值 / 上日单位净值).
     if (!isPriorDayUnitNavLabel(joined)) {
-      const joinedUnit = joined.match(/(?:^|[^累计])单位净值\s*[：:]\s*(\d+\.\d{3,8})/)
+      const joinedUnit = joined.match(/(?:^|[^累计])单位净值\s*[：:]?\s*(\d+\.\d{3,8})/)
       if (joinedUnit && (!unitLockedFromHeader || inHeaderZone)) {
         const n = parseFloat(joinedUnit[1])
         if (isPlausibleUnitNav(n)) {
@@ -277,7 +282,7 @@ function scanRowsForNav(rows: unknown[][]): { unit: number | null; cum: number |
         }
       }
     }
-    const joinedCum = joined.match(/累计(?:单位)?净值\s*[：:]\s*(\d+\.\d{3,8})/)
+    const joinedCum = joined.match(/累计(?:单位)?净值\s*[：:]?\s*(\d+\.\d{3,8})/)
     if (joinedCum) {
       const n = parseFloat(joinedCum[1])
       if (n > 0.05) cum = n
@@ -285,19 +290,20 @@ function scanRowsForNav(rows: unknown[][]): { unit: number | null; cum: number |
 
     // Once header inline 单位净值 is locked, ignore body「单位净值」subject rows
     // (CMS often repeats the prior close under that label below the holdings).
-    if (unitLockedFromHeader) continue
-
+    // 累计单位净值 still lives on its own footer row and should be kept.
     for (let i = 0; i < cells.length; i++) {
       const cell = cells[i]
       if (isPriorDayUnitNavLabel(cell)) continue
       const label = normalizeName(cell)
-      // Inline「单位净值:0.9884」already handled above; do not let adjacent cells overwrite.
-      if (/单位净值\s*[：:]\s*\d+\.\d{3,8}/.test(cell) && !/累计/.test(cell)) continue
-      if (isUnitNavLabel(label) || (/单位净值/.test(cell) && !/累计/.test(cell))) {
-        const n = firstPlausibleNavInCells(cells, i + 1)
-        if (n != null) unit = n
+      if (!unitLockedFromHeader) {
+        // Inline「单位净值:0.9884」already handled above; do not let adjacent cells overwrite.
+        if (/单位净值\s*[：:]\s*\d+\.\d{3,8}/.test(cell) && !/累计/.test(cell)) continue
+        if (isUnitNavLabel(label) || (/单位净值/.test(cell) && !/累计/.test(cell))) {
+          const n = firstPlausibleNavInCells(cells, i + 1)
+          if (n != null) unit = n
+        }
       }
-      if (isCumNavLabel(label) || (/累计/.test(cell) && /净值/.test(cell))) {
+      if (!/增长率|派现|可分配/.test(cell) && (isCumNavLabel(label) || (/累计/.test(cell) && /净值/.test(cell)))) {
         const n = firstPlausibleNavInCells(cells, i + 1)
         if (n != null) cum = n
       }
@@ -445,6 +451,7 @@ function buildExtractedValuation(
   senderEmail: string | null = null,
   bodyText: string | null = null,
   headerScanUnit: number | null = null,
+  headerScanCum: number | null = null,
 ): ExtractedValuationData | null {
   if (!isSuccessfulValuation(analysis)) return null
 
@@ -513,7 +520,7 @@ function buildExtractedValuation(
     fundName,
     valuationDate,
     unitNav,
-    cumulativeNav: portfolioScan.cum,
+    cumulativeNav: portfolioScan.cum ?? headerScanCum,
     custodyBalance: enriched.custody_balance > 0 ? enriched.custody_balance : null,
     netAssetValue,
     paidInCapital,
@@ -593,7 +600,27 @@ export function selectValuationAttachments(
   return []
 }
 
-/** Parse a custody 估值表 PDF (国泰海通 3级科目估值表 etc.). */
+function chooseValuationPdfRows(positioned: unknown[][] | null, legacy: unknown[][]): unknown[][] | null {
+  const candidates = [positioned, legacy].filter((rows): rows is unknown[][] => Boolean(rows && rows.length >= 4))
+  if (candidates.length === 0) return null
+  let best = candidates[0]
+  let bestScore = Number.NEGATIVE_INFINITY
+  for (const rows of candidates) {
+    const score = scoreValuationAlignment(rows)
+    if (score > bestScore) {
+      best = rows
+      bestScore = score
+    }
+  }
+  return best
+}
+
+/**
+ * Parse a custody 估值表 PDF.
+ * Glyph positions are tried first so merged 原币/本币 headers stay above the
+ * numbers. The vector-table reader is kept when it lines 数量 × 行情 up with
+ * 市值 more closely.
+ */
 export async function extractValuationFromPdfBuffer(
   buffer: Buffer,
   filename: string,
@@ -606,16 +633,28 @@ export async function extractValuationFromPdfBuffer(
   const parser = new PDFParse(pdfParseLoadOptions(buffer))
   try {
     const parsed = await parser.getText()
-    let tables: { pages?: Array<{ tables?: string[][][] }>; mergedTables?: string[][][] } | null = null
-    try {
-      tables = await parser.getTable()
-    } catch {
-      tables = null
-    }
     const body = String(parsed.text || "")
-    const tableRows = tables ? flattenPdfValuationTables(tables) : []
-    const rows = [...headerRowsFromPdfText(body), ...tableRows]
-    if (rows.length < 4) return null
+    let positioned: unknown[][] | null = null
+    try {
+      positioned = await readPositionedValuationRows(buffer)
+    } catch {
+      positioned = null
+    }
+    const positionedScore = positioned ? scoreValuationAlignment(positioned) : Number.NEGATIVE_INFINITY
+    // Skip the slower vector-table pass when positions already line up.
+    let legacy: unknown[][] = []
+    if (!(positioned && positionedScore >= 40)) {
+      let tables: { pages?: Array<{ tables?: string[][][] }>; mergedTables?: string[][][] } | null = null
+      try {
+        tables = await parser.getTable()
+      } catch {
+        tables = null
+      }
+      const tableRows = tables ? flattenPdfValuationTables(tables) : []
+      legacy = [...headerRowsFromPdfText(body), ...tableRows]
+    }
+    const rows = chooseValuationPdfRows(positioned, legacy)
+    if (!rows) return null
     const headerScan = scanRowsForNav(rows)
     const analysis = parseValuationRows(rows, filename)
     return buildExtractedValuation(
@@ -627,6 +666,7 @@ export async function extractValuationFromPdfBuffer(
       senderEmail,
       body,
       headerScan.unit,
+      headerScan.cum,
     )
   } catch {
     return null

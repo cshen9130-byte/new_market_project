@@ -28,6 +28,7 @@ const nextConfig = {
   },
   serverExternalPackages: [
     "pdf-parse",
+    "pdfjs-dist",
     "@napi-rs/canvas",
     "mammoth",
     "xlsx",
