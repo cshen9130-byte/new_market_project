@@ -1,4 +1,9 @@
 import { query } from "@/lib/db"
+import {
+  groupFundsByStrategyLevel,
+  sortStrategyNavLevelSeries,
+  type StrategyNavGrouping,
+} from "@/lib/ma/strategy-average-nav"
 import { fundMatchesObservationCategory, type StrategyObservationLabels } from "@/lib/ma/strategy-observation"
 import { type PrivateFundBenchmarkKey } from "@/lib/ma/private-fund-benchmark-options"
 import { shareClassFromProductName } from "@/lib/server/share-class-product"
@@ -534,12 +539,36 @@ export type StrategyNavSeries = {
 export type StrategyNavOverlay = {
   version: string
   stamp: string
+  grouping: StrategyNavGrouping
   note: string
   dates: string[]
   series: StrategyNavSeries[]
 }
 
-let navCache: { at: number; stamp: string; body: StrategyNavOverlay } | null = null
+const NAV_NOTE =
+  "每条线是该策略产品的等权累计净值，起点 100，不减指数。当天没公布的产品收益记 0，新公布的那段涨跌只算一次。股指多空的日内和日间没有分开的产品，合成一条。当天至少 5 只有净值时，这条线才往前走。"
+
+const navCache = new Map<StrategyNavGrouping, { at: number; stamp: string; body: StrategyNavOverlay }>()
+
+function navSnapshotKey(grouping: StrategyNavGrouping): string {
+  return grouping === "current" ? "compare:nav" : `compare:nav:${grouping}`
+}
+
+function navStamp(grouping: StrategyNavGrouping, strategies: Array<{ key: string; history: Array<{ date: string; score: number }> }>): string {
+  return grouping === "current"
+    ? `${NAV_VERSION}|${envStamp(strategies)}`
+    : `${NAV_VERSION}|${grouping}|${envStamp(strategies)}`
+}
+
+function withGrouping(body: StrategyNavOverlay, grouping: StrategyNavGrouping): StrategyNavOverlay {
+  return body.grouping === grouping ? body : { ...body, grouping }
+}
+
+function navNote(grouping: StrategyNavGrouping): string {
+  if (grouping === "current") return NAV_NOTE
+  const label = grouping === "l1" ? "一级策略" : grouping === "l2" ? "二级策略" : "三级策略"
+  return `${NAV_NOTE}按${label}分组，没有该级标签的产品记入「未分类」。`
+}
 
 function envStamp(strategies: Array<{ key: string; history: Array<{ date: string; score: number }> }>): string {
   return strategies
@@ -585,52 +614,123 @@ function peerIndex(dates: string[], books: NavPoint[][]): Array<number | null> {
   return out
 }
 
-/** Equal-weight cumulative NAV of each strategy's products. Benchmark return is 0, so the lines can be compared with each other. */
-export async function loadStrategyAverageNav(): Promise<StrategyNavOverlay | null> {
-  const env = await loadStrategyEnvironment(false)
-  if (!env.strategies.length) return null
-  const stamp = `${NAV_VERSION}|${envStamp(env.strategies)}`
-  if (navCache && navCache.stamp === stamp && Date.now() - navCache.at < CACHE_MS) return navCache.body
-  const stored = await readStrategySnapshot<StrategyNavOverlay>("compare:nav")
-  if (stored && stored.body.version === NAV_VERSION && stored.body.stamp === stamp && stored.body.series.length) {
-    navCache = { at: Date.now(), stamp, body: stored.body }
-    return stored.body
-  }
-  const dates = [...new Set(env.strategies.flatMap((item) => item.history.map((point) => point.date)))].sort()
-  if (dates.length < 2) return null
-  const funds = await loadPeerFunds()
+function seriesFromBooks(
+  dates: string[],
+  groups: Array<{ key: string; name: string; beians: string[] }>,
+  books: Map<string, NavPoint[]>,
+  minFunds = 1,
+): StrategyNavSeries[] {
+  const series = groups.flatMap((group) => {
+    const seen = new Set<string>()
+    const usable: NavPoint[][] = []
+    for (const beian of group.beians) {
+      if (seen.has(beian)) continue
+      seen.add(beian)
+      const points = books.get(beian)
+      if (points && points.length >= 2) usable.push(points)
+    }
+    if (usable.length < minFunds) return []
+    return [{ key: group.key, name: group.name, count: usable.length, values: peerIndex(dates, usable) }]
+  })
+  return series
+}
+
+async function loadCurrentStrategyAverageNav(
+  env: { strategies: Array<{ key: string; name: string; history: Array<{ date: string; score: number }> }> },
+  funds: PeerFund[],
+  dates: string[],
+  stamp: string,
+): Promise<StrategyNavOverlay | null> {
   const groups = NAV_LINES.map((line) => {
     const rule = PEER_RULES[line.ruleKey]
     const matched = rule ? funds.filter(rule.match) : []
     const name = line.key === "long-short" ? line.name : env.strategies.find((item) => item.key === line.ruleKey)?.name ?? line.name
-    return { ...line, name, matched }
+    return { key: line.key, name, beians: matched.map((fund) => fund.beian) }
   })
   const books = await loadNavs(
-    [...new Set(groups.flatMap((group) => group.matched.map((fund) => fund.beian)))],
+    [...new Set(groups.flatMap((group) => group.beians))],
     dates[0],
     dates[dates.length - 1],
   )
-  const series = groups.flatMap((group) => {
-    const usable = group.matched.flatMap((fund) => {
-      const points = books.get(fund.beian)
-      return points && points.length >= 2 ? [{ fund, points }] : []
-    })
-    if (!usable.length) return []
-    return [{ key: group.key, name: group.name, count: usable.length, values: peerIndex(dates, usable.map((item) => item.points)) }]
-  })
+  const series = seriesFromBooks(dates, groups, books)
   if (!series.length) return null
-  const body: StrategyNavOverlay = {
+  return {
     version: NAV_VERSION,
     stamp,
-    note: "每条线是该策略产品的等权累计净值，起点 100，不减指数。当天没公布的产品收益记 0，新公布的那段涨跌只算一次。股指多空的日内和日间没有分开的产品，合成一条。当天至少 5 只有净值时，这条线才往前走。",
+    grouping: "current",
+    note: navNote("current"),
     dates,
     series,
   }
-  try {
-    await writeStrategySnapshot("compare:nav", body)
-  } catch (err) {
-    console.error("[strategy-environment] nav snapshot", err)
+}
+
+async function loadLevelStrategyAverageNav(
+  wanted: "l1" | "l2" | "l3",
+  funds: PeerFund[],
+  dates: string[],
+  strategies: Array<{ key: string; history: Array<{ date: string; score: number }> }>,
+): Promise<StrategyNavOverlay | null> {
+  const books = await loadNavs(
+    [...new Set(funds.map((fund) => fund.beian))],
+    dates[0],
+    dates[dates.length - 1],
+  )
+  let requested: StrategyNavOverlay | null = null
+  for (const grouping of ["l1", "l2", "l3"] as const) {
+    const stamp = navStamp(grouping, strategies)
+    const groups = groupFundsByStrategyLevel(funds, grouping).map((group) => ({
+      key: group.key,
+      name: group.name,
+      beians: group.members,
+    }))
+    const series = sortStrategyNavLevelSeries(seriesFromBooks(dates, groups, books, MIN_PEER_PRINTS))
+    if (!series.length) continue
+    const body: StrategyNavOverlay = {
+      version: NAV_VERSION,
+      stamp,
+      grouping,
+      note: navNote(grouping),
+      dates,
+      series,
+    }
+    try {
+      await writeStrategySnapshot(navSnapshotKey(grouping), body)
+    } catch (err) {
+      console.error("[strategy-environment] nav snapshot", grouping, err)
+    }
+    navCache.set(grouping, { at: Date.now(), stamp, body })
+    if (grouping === wanted) requested = body
   }
-  navCache = { at: Date.now(), stamp, body }
+  return requested
+}
+
+/** Equal-weight cumulative NAV of each strategy's products. Benchmark return is 0, so the lines can be compared with each other. */
+export async function loadStrategyAverageNav(grouping: StrategyNavGrouping = "current"): Promise<StrategyNavOverlay | null> {
+  const env = await loadStrategyEnvironment(false)
+  if (!env.strategies.length) return null
+  const stamp = navStamp(grouping, env.strategies)
+  const cached = navCache.get(grouping)
+  if (cached && cached.stamp === stamp && Date.now() - cached.at < CACHE_MS) return withGrouping(cached.body, grouping)
+  const stored = await readStrategySnapshot<StrategyNavOverlay>(navSnapshotKey(grouping))
+  if (stored && stored.body.version === NAV_VERSION && stored.body.stamp === stamp && stored.body.series.length) {
+    const body = withGrouping(stored.body, grouping)
+    navCache.set(grouping, { at: Date.now(), stamp, body })
+    return body
+  }
+  const dates = [...new Set(env.strategies.flatMap((item) => item.history.map((point) => point.date)))].sort()
+  if (dates.length < 2) return null
+  const funds = await loadPeerFunds()
+  const body = grouping === "current"
+    ? await loadCurrentStrategyAverageNav(env, funds, dates, stamp)
+    : await loadLevelStrategyAverageNav(grouping, funds, dates, env.strategies)
+  if (!body) return null
+  if (grouping === "current") {
+    try {
+      await writeStrategySnapshot(navSnapshotKey(grouping), body)
+    } catch (err) {
+      console.error("[strategy-environment] nav snapshot", err)
+    }
+    navCache.set(grouping, { at: Date.now(), stamp, body })
+  }
   return body
 }

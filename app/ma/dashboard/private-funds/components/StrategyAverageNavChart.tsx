@@ -11,12 +11,30 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { privateFundBenchmarkLabel } from "@/lib/ma/private-fund-benchmark-options"
+import {
+  STRATEGY_NAV_GROUPINGS,
+  parseStrategyNavGrouping,
+  type StrategyNavGrouping,
+} from "@/lib/ma/strategy-average-nav"
 import { PrivateFundBenchmarkMenuItems } from "@/components/ma/private-fund-benchmark-menu-items"
 import type { StrategyNavOverlay } from "@/lib/server/strategy-environment-compare"
 
 const COMMON_BENCHMARKS_SETTINGS_HREF = "/ma/dashboard/settings?tab=common-benchmarks"
 
-const LINE_COLORS = ["#2563eb", "#e11d48", "#d97706", "#7c3aed", "#0891b2", "#be123c", "#059669"]
+const LINE_COLORS = [
+  "#2563eb",
+  "#e11d48",
+  "#d97706",
+  "#7c3aed",
+  "#0891b2",
+  "#be123c",
+  "#059669",
+  "#c026d3",
+  "#ca8a04",
+  "#0f766e",
+  "#ea580c",
+  "#4f46e5",
+]
 
 function monthsBefore(ymd: string, months: number): string {
   const [year, month, day] = ymd.split("-").map(Number)
@@ -97,6 +115,16 @@ function firstFinite(values: Array<number | null>, i0: number, i1: number): numb
   return -1
 }
 
+function chipClass(active: boolean, disabled = false): string {
+  return [
+    "rounded px-2 py-1 text-xs whitespace-nowrap",
+    active
+      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+      : "border border-zinc-200 text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900",
+    disabled ? "disabled:cursor-default disabled:text-zinc-300 disabled:hover:bg-transparent dark:disabled:text-zinc-600" : "",
+  ].join(" ")
+}
+
 function useDark(): boolean {
   const [dark, setDark] = useState(false)
   useEffect(() => {
@@ -119,17 +147,24 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
   const [windowRange, setWindowRange] = useState<{ start: string; end: string } | null>(null)
   const [benchKey, setBenchKey] = useState("")
   const [benchSeries, setBenchSeries] = useState<{ label: string; points: Array<{ date: string; value: number }> } | null>(null)
+  const [grouping, setGrouping] = useState<StrategyNavGrouping>("current")
+  const [hidden, setHidden] = useState<Set<string>>(new Set())
   const datesRef = useRef<string[]>([])
 
   useEffect(() => {
     const ctrl = new AbortController()
     setLoading(true)
     setError(null)
-    fetch("/ma/api/private-funds/market/strategy-environment/nav", { signal: ctrl.signal })
+    const params = new URLSearchParams()
+    if (grouping !== "current") params.set("group", grouping)
+    const query = params.toString()
+    fetch(`/ma/api/private-funds/market/strategy-environment/nav${query ? `?${query}` : ""}`, { signal: ctrl.signal, cache: "no-store" })
       .then(async (res) => {
         const json = await res.json()
         if (!res.ok) throw new Error(json.error || "加载失败")
         setPayload(json)
+        setGrouping(parseStrategyNavGrouping(json.grouping ?? grouping))
+        setHidden(new Set())
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === "AbortError") return
@@ -139,7 +174,7 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
         if (!ctrl.signal.aborted) setLoading(false)
       })
     return () => ctrl.abort()
-  }, [])
+  }, [grouping])
 
   useEffect(() => {
     if (!benchKey || !payload?.dates.length) {
@@ -170,6 +205,16 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
     return () => ctrl.abort()
   }, [benchKey, payload])
 
+  const legendItems = useMemo(
+    () =>
+      (payload?.series ?? []).map((item, index) => ({
+        key: item.key,
+        name: `${item.name}（${item.count}）`,
+        color: LINE_COLORS[index % LINE_COLORS.length],
+      })),
+    [payload],
+  )
+
   const option = useMemo(() => {
     if (!payload) return null
     const axis = dark ? "#a1a1aa" : "#71717a"
@@ -179,11 +224,14 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
     const zoom = windowRange ?? latestZoom(dates)
     const [i0, i1] = sliceBounds(dates, zoom.start, zoom.end)
     const active = activeKey === "intraday" || activeKey === "swing" ? "long-short" : activeKey
-    const series = payload.series.map((item, index) => {
+    const visible = payload.series.filter((item) => !hidden.has(item.key))
+    if (!visible.length && !benchSeries) return null
+    const series = visible.map((item) => {
+      const index = payload.series.findIndex((row) => row.key === item.key)
       const anchor = alignStart ? firstFinite(item.values, i0, i1) : -1
       const data = anchor >= 0 ? rebase(item.values, anchor) : item.values
-      const on = item.key === active
-      const color = LINE_COLORS[index % LINE_COLORS.length]
+      const on = payload.grouping === "current" && item.key === active
+      const color = LINE_COLORS[(index < 0 ? 0 : index) % LINE_COLORS.length]
       return {
         name: `${item.name}（${item.count}）`,
         type: "line",
@@ -212,7 +260,7 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
     }
     return {
       animation: false,
-      grid: { left: 48, right: 24, top: 32, bottom: 64 },
+      grid: { left: 48, right: 24, top: 16, bottom: 64 },
       dataZoom: [
         {
           type: "inside",
@@ -243,7 +291,7 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
           },
         },
       ],
-      legend: { type: "scroll", top: 0, textStyle: { color: axis, fontSize: 12 } },
+      legend: { show: false },
       tooltip: {
         trigger: "axis",
         order: "valueDesc",
@@ -286,7 +334,7 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
       },
       series,
     }
-  }, [payload, dark, alignStart, windowRange, activeKey, benchSeries])
+  }, [payload, dark, alignStart, windowRange, activeKey, benchSeries, hidden])
 
   const onDataZoom = useCallback((
     event: {
@@ -317,6 +365,15 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
     setWindowRange((current) => (current && current.start === start && current.end === end ? current : { start, end }))
   }, [])
 
+  function toggleLegend(key: string) {
+    setHidden((current) => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
   return (
     <section className="rounded border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -324,7 +381,7 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
           <h2 className="text-sm font-medium text-zinc-900 dark:text-zinc-100">策略平均净值</h2>
           <p className="mt-1 text-xs leading-5 text-zinc-500">
             打开时显示最近 6 个月。点下面的月份看今年那一个月，拖动下方滚动条可以看更早的交易日。{payload?.note ?? ""}
-            当前选中的策略线条更粗。
+            {payload?.grouping === "current" ? "当前选中的策略线条更粗。" : ""}
             {alignStart ? "起点对齐打开时，滚动条左端那天每条线，包括选中的业绩基准，都从 100 起。" : ""}
           </p>
         </div>
@@ -373,17 +430,28 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
           </label>
         </div>
       </div>
+      <div className="mt-3 flex flex-wrap items-center gap-1">
+        {STRATEGY_NAV_GROUPINGS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            aria-pressed={grouping === item.key}
+            onClick={() => setGrouping(item.key)}
+            className={chipClass(grouping === item.key)}
+          >
+            {item.label}
+          </button>
+        ))}
+        {loading && payload && <span className="ml-1 text-xs text-zinc-400">加载中…</span>}
+      </div>
       {payload && (
         <div className="mt-3 flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => setWindowRange(null)}
-            className={[
-              "rounded px-2 py-1 text-xs",
-              !windowRange || (windowRange.start === latestZoom(payload.dates).start && windowRange.end === latestZoom(payload.dates).end)
-                ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                : "border border-zinc-200 text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900",
-            ].join(" ")}
+            className={chipClass(
+              !windowRange || (windowRange.start === latestZoom(payload.dates).start && windowRange.end === latestZoom(payload.dates).end),
+            )}
           >
             近6月
           </button>
@@ -398,12 +466,7 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
                 type="button"
                 disabled={!range}
                 onClick={() => range && setWindowRange(range)}
-                className={[
-                  "rounded px-2 py-1 text-xs",
-                  on
-                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                    : "border border-zinc-200 text-zinc-600 hover:bg-zinc-50 disabled:cursor-default disabled:text-zinc-300 disabled:hover:bg-transparent dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900 dark:disabled:text-zinc-600",
-                ].join(" ")}
+                className={chipClass(on, !range)}
               >
                 {month}月
               </button>
@@ -411,10 +474,42 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
           })}
         </div>
       )}
-      <div className="mt-3">
+      {legendItems.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+          {legendItems.map((item) => {
+            const on = !hidden.has(item.key)
+            const hint = on ? "点击隐藏" : "点击显示"
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => toggleLegend(item.key)}
+                title={`${item.name}。${hint}`}
+                aria-label={`${item.name}，${hint}`}
+                className={[
+                  "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-left text-xs leading-4 transition-opacity",
+                  on ? "text-zinc-700 dark:text-zinc-200" : "text-zinc-400 opacity-50 dark:text-zinc-500",
+                ].join(" ")}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: on ? item.color : "transparent", boxShadow: on ? undefined : `inset 0 0 0 1.5px ${item.color}` }}
+                />
+                <span className="whitespace-nowrap">{item.name}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+      <div className="relative mt-3">
         {error && <p className="text-sm text-red-600">{error}</p>}
         {!error && option && (
           <ReactECharts option={option} style={{ height: 380 }} notMerge lazyUpdate={false} onEvents={{ datazoom: onDataZoom }} />
+        )}
+        {!error && option && legendItems.length > 0 && hidden.size === legendItems.length && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-zinc-400">
+            已全部隐藏，点图例再显示
+          </div>
         )}
         {loading && !payload && <div className="h-80 animate-pulse rounded bg-zinc-50 dark:bg-zinc-900" />}
       </div>
