@@ -1,0 +1,41 @@
+diff --git a/lib/component/tooltip/TooltipHTMLContent.js b/lib/component/tooltip/TooltipHTMLContent.js
+index 63dc24f22180400b529481ec2f3982aacd514a14..d2b0e67dd2184c13082a2ee59e9fe013c1fe2800 100644
+--- a/lib/component/tooltip/TooltipHTMLContent.js
++++ b/lib/component/tooltip/TooltipHTMLContent.js
+@@ -257,6 +257,7 @@ var TooltipHTMLContent = /** @class */function () {
+    * Update when tooltip is rendered
+    */
+   TooltipHTMLContent.prototype.update = function (tooltipModel) {
++    if (!this.el) return;
+     // FIXME
+     // Move this logic to ec main?
+     if (!this._container) {
+@@ -280,6 +281,7 @@ var TooltipHTMLContent = /** @class */function () {
+     // this.hide();
+   };
+   TooltipHTMLContent.prototype.show = function (tooltipModel, nearPointColor) {
++    if (!this.el) return;
+     clearTimeout(this._hideTimeout);
+     clearTimeout(this._longHideTimeout);
+     var el = this.el;
+@@ -304,6 +306,8 @@ var TooltipHTMLContent = /** @class */function () {
+   };
+   TooltipHTMLContent.prototype.setContent = function (content, markers, tooltipModel, borderColor, arrowPosition) {
+     var el = this.el;
++    // setOption(notMerge) can dispose the tooltip while a refresh timeout still calls setContent.
++    if (!el) return;
+     if (content == null) {
+       el.innerHTML = '';
+       return;
+diff --git a/lib/component/tooltip/TooltipView.js b/lib/component/tooltip/TooltipView.js
+index 3ecfc5f8bcc4365df6a4eb0716d269403902d3f1..c37c2243953b308c886a10d76135c2341ad945b5 100644
+--- a/lib/component/tooltip/TooltipView.js
++++ b/lib/component/tooltip/TooltipView.js
+@@ -697,6 +697,7 @@ var TooltipView = /** @class */function (_super) {
+     });
+   };
+   TooltipView.prototype.dispose = function (ecModel, api) {
++    clearTimeout(this._refreshUpdateTimeout);
+     if (env.node || !api.getDom()) {
+       return;
+     }

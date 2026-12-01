@@ -209,22 +209,41 @@ export async function POST(req: Request) {
             { status: 400 }
           )
         }
+        const placed: { source: string; stored: string }[] = []
+        const failed: string[] = []
         for (const bh of ids) {
-          const productName = await getProductName(pool as string, bh)
-          await addFundToTrackingPool(tp, bh, productName)
           try {
-            await upsertTrackingFundListCacheEntry(bh, productName)
+            const productName = await getProductName(pool as string, bh)
+            const added = await addFundToTrackingPool(tp, bh, productName)
+            placed.push({ source: bh, stored: added.beian_hao })
+            try {
+              await upsertTrackingFundListCacheEntry(added.beian_hao, productName)
+            } catch (err) {
+              console.error("[tracking-funds/batch] cache upsert failed", bh, err)
+            }
           } catch (err) {
-            console.error("[tracking-funds/batch] cache upsert failed", bh, err)
+            console.error("[tracking-funds/batch] add failed", bh, err)
+            const reason = err instanceof Error ? err.message : String(err)
+            failed.push(`${bh}：${reason}`)
           }
         }
         if (action === "move") {
-          for (const bh of ids) {
-            await removeFundFromTrackingPool(pool as string, bh)
+          for (const item of placed) {
+            await removeFundFromTrackingPool(pool as string, item.source)
+            // Name-only 运维 rows share a product with the real 备案号 row.
+            if (item.stored !== item.source) {
+              await removeFundFromTrackingPool(pool as string, item.stored)
+            }
           }
         }
         invalidateTrackingPoolListCaches([pool as string, tp])
-        return NextResponse.json({ ok: true, count: ids.length })
+        if (failed.length > 0) {
+          const error = placed.length > 0
+            ? `已处理 ${placed.length} 只，未处理：${failed.join("；")}`
+            : failed.join("；")
+          return NextResponse.json({ error }, { status: 500 })
+        }
+        return NextResponse.json({ ok: true, count: placed.length })
       }
 
       // ── Remove from pool (批量取消跟踪) ────────────────────────────────────

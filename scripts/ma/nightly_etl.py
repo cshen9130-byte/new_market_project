@@ -5847,7 +5847,20 @@ FUTURES_STEPS = [
     "commodity_option_iv",
 ]
 
-# Steps that refresh /ma/dashboard/stock-market charts (crowding, board share, top stocks, hot sectors).
+def step_index_valuation(conn, *, force: bool = False) -> int:
+    """Month-end A-share index PE/PB (乐咕乐股) for the stock-market 估值 tab."""
+    _ = (conn, force)
+    payload = run_script("fetch_index_valuation.py", timeout=300, log_stderr=True)
+    if not payload or payload.get("error"):
+        detail = (payload or {}).get("error") or "no data"
+        raise RuntimeError(f"index_valuation fetch failed: {detail}")
+    errors = payload.get("errors") or []
+    if errors:
+        log.warning("index_valuation partial errors: %s", "; ".join(str(item) for item in errors[:8]))
+    return int(payload.get("rows") or 0)
+
+
+# Steps that refresh /ma/dashboard/stock-market charts (crowding, board share, top stocks, hot sectors, valuation).
 STOCK_STEPS = [
     "ashare_daily",
     "ashare_stock_names",
@@ -5858,6 +5871,7 @@ STOCK_STEPS = [
     "ashare_hot_sectors_hist",
     "ashare_board_amount_hist",
     "ashare_sector_fund_flow",
+    "index_valuation",
 ]
 
 ORDERED_STEPS = [
@@ -5894,6 +5908,7 @@ ORDERED_STEPS = [
     "ashare_hot_sectors_hist",
     "ashare_board_amount_hist",
     "ashare_sector_fund_flow",
+    "index_valuation",
     "derive_basis",
     "repair_basis_annualization",  # fix far L1 days-to-expiry / annualized spikes
     "derive_basis_cont",
@@ -6049,6 +6064,7 @@ def main():
         "ashare_hot_sectors_hist": lambda: step_ashare_hot_sectors_hist(conn, force=force),
         "ashare_board_amount_hist": lambda: step_ashare_board_amount_hist(conn, force=force),
         "ashare_sector_fund_flow": lambda: step_ashare_sector_fund_flow(conn, force=force),
+        "index_valuation":         lambda: step_index_valuation(conn, force=force),
         "derive_basis":          lambda: step_compute_basis_daily(conn, force=force),
         "repair_basis_annualization": lambda: step_repair_basis_annualization(conn, force=force),
         "derive_basis_cont":     lambda: step_compute_basis_cont_daily(conn, force=force),

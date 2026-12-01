@@ -1762,7 +1762,8 @@ export default function DataImportPage() {
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-xs text-muted-foreground">
-            拖入 <span className="font-mono">投顾信息.xlsx</span> 或同结构文件，将工作表中的投顾名录全量写入数据库。
+            拖入 <span className="font-mono">投顾信息.xlsx</span> 或 <span className="font-mono">已投小M.xlsx</span>。
+            表头可以在前几行；旧的 14 列和新表里的入池日期、评级、品种、规模变动都会写入。
             板块列若为空会自动沿用上一行板块，每次导入会替换整张表。
           </p>
 

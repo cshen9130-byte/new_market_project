@@ -2,7 +2,7 @@ import { createHash } from "crypto"
 import { HIDDEN_TEAM_POOL_KEYS } from "@/lib/client/tracking-pools"
 import { query } from "@/lib/db"
 import { invalidateListResponseCache } from "@/lib/server/list-response-cache"
-import { canonicalProductCode, sqlCanonicalProductCode } from "@/lib/server/fund-holding-code"
+import { canonicalProductCode, lookupFundCodeByProductName, sqlCanonicalProductCode } from "@/lib/server/fund-holding-code"
 import { resolveTrackingProductName } from "@/lib/server/tracking-product-name"
 import { sanitizeBeianCode } from "@/lib/server/sanitize-beian-code"
 
@@ -82,16 +82,67 @@ function rowHash(pool: string, beian_hao: string, product_name: string): string 
   return createHash("sha256").update(`${pool}::${beian_hao}::${product_name}`).digest("hex")
 }
 
+/**
+ * A real 备案号. Custodian aliases are rewritten first.
+ * A product name is not a code: canonicalProductCode leaves Chinese text unchanged,
+ * and sanitizeBeianCode rejects it.
+ */
+export function acceptRegisterCode(
+  raw: string | null | undefined,
+  productName?: string | null,
+): string | null {
+  const canonical = canonicalProductCode(raw)
+  return sanitizeBeianCode(canonical, productName)
+    || sanitizeBeianCode(raw, productName)
+}
+
+/**
+ * Name-only 邮箱运维池 rows store the product name in register_number.
+ * The same fund may already be in a pool under its real 备案号, with row_hash
+ * still computed from the name (跟踪池.xlsx did that, then the code was filled in).
+ */
+async function resolveRegisterCode(raw: string, productName: string): Promise<string> {
+  const direct = acceptRegisterCode(raw, productName)
+  if (direct) return direct
+
+  const label = (productName || raw).trim()
+  if (!label) {
+    throw new Error("无效备案编码：不能使用产品名称或公告文件名作为备案号")
+  }
+
+  const known = await query<{ register_number: string | null }>(
+    `SELECT register_number
+       FROM (
+         SELECT 1 AS pri, register_number, product_name FROM tracking_pool
+         UNION ALL SELECT 2, register_number, product_name FROM selected_pool
+         UNION ALL SELECT 3, register_number, product_name FROM core_pool
+         UNION ALL SELECT 4, register_number, product_name FROM hy_tracking_pool
+         UNION ALL SELECT 5, register_number, product_name FROM fof_mom_tracking
+         UNION ALL SELECT 6, register_number, product_name FROM user_custom_pool
+       ) s
+      WHERE BTRIM(product_name) = $1
+      ORDER BY pri
+      LIMIT 40`,
+    [label],
+  )
+  for (const row of known) {
+    const code = acceptRegisterCode(row.register_number, label)
+    if (code) return code
+  }
+
+  const fromCatalog = acceptRegisterCode(await lookupFundCodeByProductName(label), label)
+  if (fromCatalog) return fromCatalog
+
+  throw new Error(`无效备案编码：${label} 没有备案号，不能加入产品池`)
+}
+
 /** Insert fund membership into the backing store for a pool. Returns whether a new row was created. */
 export async function addFundToTrackingPool(
   pool: string,
   beian_hao: string,
   product_name: string,
-): Promise<{ created: boolean }> {
-  beian_hao = sanitizeBeianCode(beian_hao, product_name)
-    || canonicalProductCode(beian_hao)
-    || ""
-  if (!beian_hao) throw new Error("无效备案编码：不能使用产品名称或公告文件名作为备案号")
+): Promise<{ created: boolean; beian_hao: string }> {
+  beian_hao = await resolveRegisterCode(beian_hao, product_name)
   product_name = await resolveTrackingProductName(beian_hao, product_name)
   if (isCustomTrackingPool(pool)) {
     const hash = rowHash(pool, beian_hao, product_name)
@@ -102,25 +153,32 @@ export async function addFundToTrackingPool(
               COALESCE((SELECT MAX(source_row_number) FROM user_custom_pool WHERE pool_key = $1), 0) + 1,
               $3, $2, $4, 'manual_add', NOW(), NOW()
        WHERE NOT EXISTS (
-         SELECT 1 FROM user_custom_pool WHERE pool_key = $1 AND register_number = $2
+         SELECT 1 FROM user_custom_pool
+         WHERE pool_key = $1
+           AND (
+             UPPER(BTRIM(register_number)) = UPPER(BTRIM($2))
+             OR row_hash = $4
+           )
        )
        RETURNING id`,
       [pool, beian_hao, product_name, hash],
     )
-    return { created: rows.length > 0 }
+    return { created: rows.length > 0, beian_hao }
   }
 
   if (pool === "bfl_ops") {
     // SELECT first — market_user may lack INSERT on type6_ops_team_full, and
     // Postgres still requires INSERT privilege even when WHERE NOT EXISTS yields 0 rows.
     // Pre-selected membership in the add dialog would otherwise fail as db_error.
-    const existing = await query<{ id: number }>(
-      `SELECT id FROM type6_ops_team_full WHERE register_number = $1 LIMIT 1`,
-      [beian_hao],
-    )
-    if (existing.length > 0) return { created: false }
-
     const hash = rowHash(pool, beian_hao, product_name)
+    const existing = await query<{ id: number }>(
+      `SELECT id FROM type6_ops_team_full
+        WHERE UPPER(BTRIM(register_number)) = UPPER(BTRIM($1))
+           OR row_hash = $2
+        LIMIT 1`,
+      [beian_hao, hash],
+    )
+    if (existing.length > 0) return { created: false, beian_hao }
     const rows = await query<{ id: number }>(
       `INSERT INTO type6_ops_team_full (
          source_row_number, fund_name, fund_short_name, register_number,
@@ -132,7 +190,7 @@ export async function addFundToTrackingPool(
        RETURNING id`,
       [beian_hao, product_name, hash],
     )
-    return { created: rows.length > 0 }
+    return { created: rows.length > 0, beian_hao }
   }
 
   if (pool === "bfl") {
@@ -143,7 +201,7 @@ export async function addFundToTrackingPool(
        RETURNING beian_hao`,
       [beian_hao, product_name],
     )
-    return { created: rows.length > 0 }
+    return { created: rows.length > 0, beian_hao }
   }
 
   const table = REGISTER_POOL_TABLE[pool]
@@ -154,11 +212,15 @@ export async function addFundToTrackingPool(
     `WITH next_seq AS (SELECT COALESCE(MAX(source_row_number), 0) + 1 AS n FROM ${table})
      INSERT INTO ${table} (source_row_number, product_name, register_number, row_hash)
      SELECT ns.n, $2, $1, $3 FROM next_seq ns
-     WHERE NOT EXISTS (SELECT 1 FROM ${table} WHERE register_number = $1)
+     WHERE NOT EXISTS (
+       SELECT 1 FROM ${table}
+       WHERE UPPER(BTRIM(register_number)) = UPPER(BTRIM($1))
+          OR row_hash = $3
+     )
      RETURNING id`,
     [beian_hao, product_name, hash],
   )
-  return { created: rows.length > 0 }
+  return { created: rows.length > 0, beian_hao }
 }
 
 /**

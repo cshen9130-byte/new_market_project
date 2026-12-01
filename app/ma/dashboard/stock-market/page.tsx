@@ -14,12 +14,22 @@ const NationalTeamSection = dynamic(
   { ssr: false },
 )
 
+const IndexValuationSection = dynamic(
+  () => import("@/components/charts/index-valuation-section"),
+  { ssr: false },
+)
+
 const TAB_KEY = "ma-stock-market-tab"
-type StockMarketTab = "sentiment" | "national-team"
+type StockMarketTab = "sentiment" | "national-team" | "valuation"
 
 const SUBTITLE: Record<StockMarketTab, string> = {
   "sentiment": "A股市场情绪、成交额集中度与热点板块",
   "national-team": "泛国家队观察池净申赎、规模与宽基指数对照",
+  "valuation": "宽基指数滚动市盈率、市净率与历史分位",
+}
+
+function isStockMarketTab(value: string | null): value is StockMarketTab {
+  return value === "sentiment" || value === "national-team" || value === "valuation"
 }
 
 export default function StockMarketPage() {
@@ -30,12 +40,12 @@ export default function StockMarketPage() {
       const query = new URLSearchParams(window.location.search).get("tab")
       const saved = localStorage.getItem(TAB_KEY)
       const raw = query || saved
-      if (raw === "national-team" || raw === "sentiment") setTab(raw)
+      if (isStockMarketTab(raw)) setTab(raw)
     } catch { /* ignore */ }
   }, [])
 
   function onTabChange(value: string) {
-    const next = value === "national-team" ? "national-team" : "sentiment"
+    const next: StockMarketTab = isStockMarketTab(value) ? value : "sentiment"
     setTab(next)
     try {
       localStorage.setItem(TAB_KEY, next)
@@ -57,6 +67,7 @@ export default function StockMarketPage() {
         <TabsList>
           <TabsTrigger value="sentiment">市场情绪</TabsTrigger>
           <TabsTrigger value="national-team">国家队</TabsTrigger>
+          <TabsTrigger value="valuation">估值</TabsTrigger>
         </TabsList>
 
         <TabsContent value="sentiment" className="space-y-6">
@@ -66,7 +77,11 @@ export default function StockMarketPage() {
         <TabsContent value="national-team" className="space-y-6">
           <NationalTeamSection />
         </TabsContent>
+
+        <TabsContent value="valuation" className="space-y-6">
+          <IndexValuationSection />
+        </TabsContent>
       </Tabs>
     </div>
   )
-}
+}
