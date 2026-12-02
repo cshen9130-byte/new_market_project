@@ -201,6 +201,13 @@ function numOrNull(value: unknown): number | null {
   return null
 }
 
+/** market_weight / cost_weight are NUMERIC(12,6). 华泰 PDF rows sometimes put 市值 here. */
+function fitWeight(value: number | null): number | null {
+  if (value == null || !Number.isFinite(value)) return null
+  if (Math.abs(value) >= 1_000_000) return null
+  return value
+}
+
 function coerceHoldingRowKind(
   subjectCode: string | null | undefined,
   originalSubjectCode: string | null | undefined,
@@ -300,8 +307,8 @@ export function mapValuationRowsToHoldings(
       marketValue,
       signedMarketValue,
       unrealizedPnl,
-      costWeight: numOrNull(row.cost_weight),
-      marketWeight: numOrNull(row.market_weight),
+      costWeight: fitWeight(numOrNull(row.cost_weight)),
+      marketWeight: fitWeight(numOrNull(row.market_weight)),
       isLeaf,
       includeInDetail,
       includeInAnalysis,

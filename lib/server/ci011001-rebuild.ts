@@ -11,6 +11,7 @@ export function resolveAllWeatherDir(): string | null {
   const env = (process.env.ALL_WEATHER_DIR ?? "").trim()
   const candidates = [
     env,
+    "D:\\coding\\all_weather\\国泰海通全天候指数\\rebuild_index",
     "D:\\coding\\all_weather",
     path.join(process.cwd(), "..", "all_weather"),
     "/root/all_weather",

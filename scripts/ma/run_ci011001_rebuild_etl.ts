@@ -1,13 +1,14 @@
-import { loadProjectEnvFiles } from "@/lib/server/load-project-env"
-import { runCi011001RebuildEtl } from "@/lib/server/ci011001-rebuild-etl-job"
+import { ensureScriptDatabaseEnv } from "@/lib/server/load-project-env"
+
+ensureScriptDatabaseEnv()
 
 async function main() {
-  loadProjectEnvFiles()
+  const { runCi011001RebuildEtl } = await import("@/lib/server/ci011001-rebuild-etl-job")
   const force = process.argv.includes("--force")
   const skipRebuild = process.argv.includes("--skip-rebuild")
   const result = await runCi011001RebuildEtl({ force, skipRebuild })
   console.log(JSON.stringify(result, null, 2))
-  if (result.status === "error") process.exit(1)
+  process.exit(result.status === "error" ? 1 : 0)
 }
 
 void main()

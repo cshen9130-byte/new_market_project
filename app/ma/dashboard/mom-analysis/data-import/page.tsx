@@ -66,6 +66,7 @@ export default function DataImportPage() {
 
   const [folders, setFolders] = useState<FolderEntry[]>([])
   const [totalFolders, setTotalFolders] = useState(0)
+  const [momDataMissing, setMomDataMissing] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [expandedFolder, setExpandedFolder] = useState<string | null>(null)
   const [folderFiles, setFolderFiles] = useState<Record<string, string[]>>({})
@@ -151,6 +152,18 @@ export default function DataImportPage() {
     success: boolean
     message: string
   } | null>(null)
+  const [advisorBackup, setAdvisorBackup] = useState<{
+    kept: number
+    currentRowCount: number
+    currentSourceFile: string | null
+    previous: {
+      versionId: number
+      backedUpAt: string
+      sourceFile: string | null
+      rowCount: number
+    } | null
+  } | null>(null)
+  const [isRestoringAdvisorInfo, setIsRestoringAdvisorInfo] = useState(false)
 
   // ── Settlement email config state ──────────────────────────────────────────
   const [showSettlementSetup, setShowSettlementSetup] = useState(false)
@@ -252,8 +265,9 @@ export default function DataImportPage() {
       const res = await fetch("/ma/api/mom-analysis/data-import/list")
       const data = await res.json()
       if (!res.ok) throw new Error(readError(data, "加载目录失败"))
-      setFolders(data.folders)
-      setTotalFolders(data.total)
+      setFolders(data.folders ?? [])
+      setTotalFolders(data.total ?? 0)
+      setMomDataMissing(data.missing === true)
     } catch (e) {
       toast({ title: "加载失败", description: e instanceof Error ? e.message : "加载目录失败", variant: "destructive" })
     } finally {
@@ -693,6 +707,24 @@ export default function DataImportPage() {
     }
   }
 
+  const loadAdvisorBackup = useCallback(async () => {
+    try {
+      const res = await fetch("/ma/api/mom-analysis/advisor-info/backup")
+      const data = await res.json()
+      if (!res.ok) return
+      setAdvisorBackup({
+        kept: Number(data.kept ?? 0),
+        currentRowCount: Number(data.currentRowCount ?? 0),
+        currentSourceFile: data.currentSourceFile ?? null,
+        previous: data.previous ?? null,
+      })
+    } catch {
+      // The import card still works if the backup status cannot be read.
+    }
+  }, [])
+
+  useEffect(() => { void loadAdvisorBackup() }, [loadAdvisorBackup])
+
   async function handleAdvisorInfoImport(file: File) {
     setIsImportingAdvisorInfo(true)
     setAdvisorInfoResult(null)
@@ -707,12 +739,43 @@ export default function DataImportPage() {
       if (!res.ok) throw new Error(data.error ?? "导入失败")
       setAdvisorInfoResult({ success: true, message: data.message })
       toast({ title: "导入成功", description: data.message })
+      await loadAdvisorBackup()
     } catch (e) {
       const msg = e instanceof Error ? e.message : "导入失败"
       setAdvisorInfoResult({ success: false, message: msg })
       toast({ title: "导入失败", description: msg, variant: "destructive" })
     } finally {
       setIsImportingAdvisorInfo(false)
+    }
+  }
+
+  async function handleAdvisorInfoRestore() {
+    const previous = advisorBackup?.previous
+    if (!previous) return
+    const label = previous.sourceFile ?? "未命名文件"
+    const confirmed = window.confirm(
+      `恢复上一版？\n${label}\n${previous.rowCount} 条，备份于 ${previous.backedUpAt}\n当前这版会先另存，不会直接删掉。`,
+    )
+    if (!confirmed) return
+    setIsRestoringAdvisorInfo(true)
+    try {
+      const res = await fetch("/ma/api/mom-analysis/advisor-info/backup", { method: "POST" })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? "恢复失败")
+      setAdvisorInfoResult({ success: true, message: data.message })
+      toast({ title: "已恢复上一版", description: data.message })
+      setAdvisorBackup({
+        kept: Number(data.kept ?? 0),
+        currentRowCount: Number(data.currentRowCount ?? 0),
+        currentSourceFile: data.currentSourceFile ?? null,
+        previous: data.previous ?? null,
+      })
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "恢复失败"
+      setAdvisorInfoResult({ success: false, message: msg })
+      toast({ title: "恢复失败", description: msg, variant: "destructive" })
+    } finally {
+      setIsRestoringAdvisorInfo(false)
     }
   }
 
@@ -1378,7 +1441,9 @@ export default function DataImportPage() {
                 加载中…
               </div>
             ) : folders.length === 0 ? (
-              <div className="py-12 text-center text-sm text-muted-foreground">目录为空</div>
+              <div className="py-12 text-center text-sm text-muted-foreground">
+                {momDataMissing ? "本机没有 mom_data/03.投顾逐日，日期文件夹列表为空。" : "目录为空"}
+              </div>
             ) : (
               <div className="max-h-[calc(2.625rem*10+9px)] divide-y divide-border/50 overflow-y-auto overscroll-contain">
                 {folders.map((folder) => {
@@ -1756,15 +1821,14 @@ export default function DataImportPage() {
             <Database className="h-4 w-4 text-violet-500" />
             投顾信息导入
             <span className="ml-1 text-xs font-normal text-muted-foreground">
-              投顾信息.xlsx
+              .xlsx / .xls
             </span>
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-xs text-muted-foreground">
-            拖入 <span className="font-mono">投顾信息.xlsx</span> 或 <span className="font-mono">已投小M.xlsx</span>。
-            表头可以在前几行；旧的 14 列和新表里的入池日期、评级、品种、规模变动都会写入。
-            板块列若为空会自动沿用上一行板块，每次导入会替换整张表。
+            拖入投顾花名册即可，支持 .xlsx 和 .xls。列顺序可以变，表头写法也可以和上次略有差别，例如「投顾名称」「资金账号」「权益(万元)」「状态」。
+            认不出的列会跳过，并在导入结果里列出。板块列为空时沿用上一行。每次导入会先留下当前花名册，最多保留 5 版。
           </p>
 
           <div
@@ -1780,7 +1844,7 @@ export default function DataImportPage() {
               e.preventDefault()
               setAdvisorInfoIsDragOver(false)
               const dropped = Array.from(e.dataTransfer.files).find((f) =>
-                f.name.toLowerCase().endsWith(".xlsx"),
+                /\.xlsx?$/i.test(f.name),
               )
               if (dropped) setAdvisorInfoFile(dropped)
             }}
@@ -1802,7 +1866,7 @@ export default function DataImportPage() {
                 </>
               ) : (
                 <>
-                  <p className="text-sm font-medium">拖放 .xlsx 文件到此处</p>
+                  <p className="text-sm font-medium">拖放 .xlsx / .xls 文件到此处</p>
                   <Button
                     variant="outline"
                     size="sm"
@@ -1818,7 +1882,7 @@ export default function DataImportPage() {
             <input
               ref={advisorInfoInputRef}
               type="file"
-              accept=".xlsx"
+              accept=".xlsx,.xls"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0]
@@ -1831,13 +1895,25 @@ export default function DataImportPage() {
           <div className="flex items-center gap-3">
             <Button
               size="sm"
-              disabled={!advisorInfoFile || isImportingAdvisorInfo}
+              disabled={!advisorInfoFile || isImportingAdvisorInfo || isRestoringAdvisorInfo}
               onClick={() => advisorInfoFile && void handleAdvisorInfoImport(advisorInfoFile)}
             >
               {isImportingAdvisorInfo ? (
                 <><RefreshCw className="mr-2 h-3.5 w-3.5 animate-spin" />导入中…</>
               ) : (
                 <><UploadCloud className="mr-2 h-3.5 w-3.5" />导入数据库</>
+              )}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!advisorBackup?.previous || isImportingAdvisorInfo || isRestoringAdvisorInfo}
+              onClick={() => void handleAdvisorInfoRestore()}
+            >
+              {isRestoringAdvisorInfo ? (
+                <><RefreshCw className="mr-2 h-3.5 w-3.5 animate-spin" />恢复中…</>
+              ) : (
+                <><RotateCcw className="mr-2 h-3.5 w-3.5" />恢复上一版</>
               )}
             </Button>
 
@@ -1850,6 +1926,13 @@ export default function DataImportPage() {
               </div>
             )}
           </div>
+          <p className="text-xs text-muted-foreground">
+            {advisorBackup?.previous
+              ? `上一版：${advisorBackup.previous.sourceFile ?? "未命名文件"} · ${advisorBackup.previous.rowCount} 条 · ${advisorBackup.previous.backedUpAt}。已保留 ${advisorBackup.kept} 版。`
+              : advisorBackup && advisorBackup.kept > 0
+                ? `当前花名册已备份（${advisorBackup.currentRowCount} 条${advisorBackup.currentSourceFile ? `，${advisorBackup.currentSourceFile}` : ""}）。导入覆盖后可回到上一版。已保留 ${advisorBackup.kept} 版。`
+                : "还没有历史版本。下一次导入前会自动保留当前花名册。"}
+          </p>
         </CardContent>
       </Card>
 

@@ -19,7 +19,7 @@ async function main() {
   if (!fs.existsSync(abs)) throw new Error(`文件不存在: ${abs}`)
 
   const XLSX = await import("xlsx")
-  const { parseAdvisorSheet } = await import("../../lib/ma/mom-advisor-info-workbook")
+  const { advisorImportColumns, selectAdvisorSheet } = await import("../../lib/ma/mom-advisor-info-workbook")
   const { publicQuery } = await import("../../lib/db")
   const { replaceMomAdvisorInfo } = await import("../../lib/server/mom-advisor-info-import")
 
@@ -39,12 +39,13 @@ async function main() {
 
   const buffer = fs.readFileSync(abs)
   const workbook = XLSX.read(buffer, { type: "buffer", cellDates: false })
-  const sheetName = workbook.SheetNames[0]
-  if (!sheetName) throw new Error("文件中没有工作表")
-  const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: null }) as unknown[][]
-  const parsed = parseAdvisorSheet(rows)
+  const sheets = workbook.SheetNames.map((name) => ({
+    name,
+    rows: XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1, defval: null }) as unknown[][],
+  }))
+  const parsed = selectAdvisorSheet(sheets)
   const sourceFile = path.basename(abs)
-  const inserted = await replaceMomAdvisorInfo(parsed.rows, sheetName, sourceFile, parsed.columns)
+  const { inserted, backup } = await replaceMomAdvisorInfo(parsed.rows, parsed.sheetName, sourceFile, advisorImportColumns(parsed))
 
   const afterAccounts = new Set(parsed.rows.map((row) => row.account_code.trim().toLowerCase()))
   const added = parsed.rows.filter((row) => !beforeByAccount.has(row.account_code.trim().toLowerCase()))
@@ -64,6 +65,7 @@ async function main() {
 
   console.log(JSON.stringify({
     inserted,
+    backup,
     skippedRows: parsed.skipped,
     added: added.map((row) => `${row.account_code} ${row.advisor_name} ${row.sector ?? ""} ${row.equity_wan ?? ""}`),
     removed: removed.map((row) => `${row.account_code} ${row.advisor_name}`),

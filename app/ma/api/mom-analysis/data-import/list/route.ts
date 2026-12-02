@@ -13,7 +13,10 @@ export async function GET(request: Request) {
 
   try {
     if (!fs.existsSync(BASE_DIR)) {
-      return NextResponse.json({ error: "目录不存在: mom_data/03.投顾逐日" }, { status: 404 })
+      if (folderParam) {
+        return NextResponse.json({ error: "目录不存在: mom_data/03.投顾逐日" }, { status: 404 })
+      }
+      return NextResponse.json({ folders: [], total: 0, missing: true })
     }
 
     if (folderParam) {

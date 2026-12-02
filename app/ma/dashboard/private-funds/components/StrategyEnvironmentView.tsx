@@ -119,7 +119,7 @@ export function StrategyEnvironmentView() {
     <div className="w-full shrink-0 space-y-3">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">策略环境</h1>
+          <h1 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50">策略环境(整体)</h1>
           <p className="mt-1 text-sm text-zinc-500">
             {data?.asOf ? `行情截至 ${data.asOf}` : "按最近一个交易日"}
             。大数字是合计。α 是近 10 日的超额环境分，β 是相对沪深300的贝塔乘近 10 日涨跌。市场下跌而贝塔高时 β 为负，合计会被拉低。红涨绿跌是合计比 5 个交易日前的变化。

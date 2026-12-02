@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server"
 import { getEmailValuationRecordById } from "@/lib/server/email-valuation-pg"
-import { listValuationHoldingsByRecordId } from "@/lib/server/email-valuation-holdings-pg"
+import {
+  listValuationHoldingsByRecordId,
+  mapValuationRowsToHoldings,
+} from "@/lib/server/email-valuation-holdings-pg"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -22,7 +25,17 @@ export async function GET(
     }
 
     const detailOnly = new URL(_req.url).searchParams.get("detailOnly") !== "false"
-    const normalizedHoldings = await listValuationHoldingsByRecordId(recordId, { detailOnly })
+    let normalizedHoldings = await listValuationHoldingsByRecordId(recordId, { detailOnly })
+    // PDF parses can fail the holdings insert when a 市值 lands in NUMERIC(12,6)
+    // market_weight. The workbook JSON is still on the record; show that.
+    if (normalizedHoldings.length === 0 && record.holdings?.length) {
+      normalizedHoldings = mapValuationRowsToHoldings(record.holdings, {
+        valuationRecordId: recordId,
+        productCode: record.product_code,
+        fundName: record.fund_name,
+        valuationDate: String(record.valuation_date).slice(0, 10),
+      }).filter((row) => row.subjectCode && row.subjectName)
+    }
 
     return NextResponse.json({
       id: record.id,

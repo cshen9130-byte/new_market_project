@@ -608,47 +608,98 @@ def _best_simplified_family(path: str) -> str | None:
     return ranked[0][1]
 
 
-def _font_for_report(path: str) -> FontProperties:
-    """Open a Chinese font on its Simplified face.
-
-    Pinning the collection path makes Matplotlib load face 0. For Noto CJK
-    that face is Japanese, so the report asks for the SC family by name
-    after every face in the file has been registered.
-    """
+def _register_font_file(path: str) -> None:
     try:
         fontManager.addfont(path)
     except Exception:
         pass
-    faces = _cjk_face_names(path)
+
+
+def _bold_sibling_paths(path: str) -> list[str]:
+    """Bold file that sits next to a regular CJK font, when the family ships one."""
+    folder = os.path.dirname(path)
+    stem, ext = os.path.splitext(os.path.basename(path))
+    names: list[str] = []
+    if os.path.basename(path).lower() == "msyh.ttc":
+        names.append("msyhbd.ttc")
+    for regular, bold in (("Regular", "Bold"), ("regular", "bold")):
+        if regular in stem:
+            names.append(stem.replace(regular, bold) + ext)
+    found: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        candidate = os.path.join(folder, name)
+        key = os.path.normcase(candidate)
+        if key in seen or not os.path.isfile(candidate):
+            continue
+        seen.add(key)
+        found.append(candidate)
+    return found
+
+
+def _family_is_registered(family: str) -> bool:
+    want = (family or "").strip().lower()
+    if not want:
+        return False
+    for entry in fontManager.ttflist:
+        if (entry.name or "").strip().lower() == want:
+            return True
+    return False
+
+
+def _font_for_report(path: str) -> FontProperties:
+    """Open a Simplified Chinese face, and leave weight free so bold can resolve.
+
+    A Noto / Source Han collection stores Japanese in face 0. Pinning that
+    file with ``fname`` draws 与 and 复 with the Japanese shapes. Asking for
+    the SC family by name uses the simplified face, and a later bold weight
+    can still find the bold file instead of being ignored.
+    """
+    _register_font_file(path)
+    for sibling in _bold_sibling_paths(path):
+        _register_font_file(sibling)
     best = _best_simplified_family(path)
-    face0 = faces[0][1] if faces else ""
-    if best and best != face0:
-        chosen = FontProperties(family=best)
-        try:
-            found = fontManager.findfont(chosen, fallback_to_default=False)
-            index = int(getattr(found, "face_index", 0) or 0)
-            from matplotlib import ft2font
-            found_name = str(ft2font.FT2Font(str(found), face_index=index).family_name or "")
-        except Exception:
-            found_name = ""
-        if found_name == best:
-            return chosen
+    if best and _family_is_registered(best):
+        return FontProperties(family=best)
     return FontProperties(fname=path)
+
+
+def _prefer_smooth_cjk_outlines() -> None:
+    """Draw CJK from the outline, not from YaHei's small-size bitmap strikes.
+
+    At the report's point size those strikes turn 与 and 复 into a jagged
+    second style. NO_BITMAP keeps one simplified outline for every character.
+    """
+    from matplotlib.backends import backend_agg
+    from matplotlib.ft2font import LoadFlags
+
+    if getattr(backend_agg.get_hinting_flag, "_fof_no_bitmap", False):
+        return
+    original = backend_agg.get_hinting_flag
+
+    def _hinting_without_bitmaps():
+        return original() | LoadFlags.NO_BITMAP
+
+    _hinting_without_bitmaps._fof_no_bitmap = True  # type: ignore[attr-defined]
+    backend_agg.get_hinting_flag = _hinting_without_bitmaps
 
 
 def configure_cn_font() -> tuple[FontProperties | None, FontProperties | None]:
     path = find_cn_font_path()
+    matplotlib.rcParams["axes.unicode_minus"] = False
+    # locl in Source Han / Noto CJK follows this tag. zh-Hans keeps 与 and 复
+    # on the simplified shapes even if a collection opens on the Japanese face.
+    matplotlib.rcParams["text.language"] = "zh-Hans"
     if not path:
-        matplotlib.rcParams["axes.unicode_minus"] = False
         return None, None
 
+    _prefer_smooth_cjk_outlines()
     fp = _font_for_report(path)
     try:
         family = fp.get_name()
     except Exception:
         family = os.path.basename(path)
 
-    matplotlib.rcParams["axes.unicode_minus"] = False
     matplotlib.rcParams["font.sans-serif"] = [family, "DejaVu Sans"]
     matplotlib.rcParams["font.family"] = "sans-serif"
 
@@ -1570,8 +1621,11 @@ class _InchPage:
         return inches / self.h
 
 
-def _lv_text(ax, page: _InchPage, x_in: float, y_in: float, text: str, fp, size=12, color=C_TEXT, weight="normal", ha="left", va="center"):
-    draw_text(ax, page.x(x_in), page.y(y_in), text, fp, size=size, color=color, weight=weight, ha=ha, va=va)
+def _lv_text(ax, page: _InchPage, x_in: float, y_in: float, text: str, fp, size=12, color=C_TEXT, weight="normal", ha="left", va="center", zorder=3):
+    draw_text(
+        ax, page.x(x_in), page.y(y_in), text, fp,
+        size=size, color=color, weight=weight, ha=ha, va=va, zorder=zorder,
+    )
 
 
 def _lv_card(ax, page: _InchPage, x: float, y: float, w: float, h: float):
@@ -1742,7 +1796,7 @@ def _make_longview_report(
     blurb = _longview_performance_blurb(metrics, strategy_phrase, ctx["kind"])
     blurb_lines = wrap_cjk(blurb, 52) or [blurb]
     blurb_h = 0.12 + len(blurb_lines) * 0.175 + 0.10
-    essay_h = 0.40 + blurb_h + 0.12 + _longview_runs_height(runs) + 0.16
+    essay_h = 0.40 + blurb_h + 0.12 + _longview_runs_height(runs) + 0.32
     n_body = max(len(interval_rows), 1)
     table_h = 0.40 + 0.08 + (n_body + 1) * 0.205
     header_h = 0.76
@@ -1761,8 +1815,9 @@ def _make_longview_report(
     table_from_top = cursor
     cursor += table_h + 0.12
     essay_from_top = cursor
-    cursor += essay_h + 0.10
-    footer_h = 0.46
+    # Room under the last line so it is not covered by the footer bar.
+    cursor += essay_h + 0.22
+    footer_h = 0.52
     fig_h = cursor + footer_h
 
     def from_top(inches: float) -> float:
@@ -1987,13 +2042,21 @@ def _make_longview_report(
         _draw_rich_line(ax, page, line_x, y_cursor, pieces, fp, _LONGVIEW_BODY_PT)
         y_cursor -= 0.103
 
-    footer_top = footer_h
     ax.add_patch(Rectangle(
         (0, 0), 1, page.y(footer_h),
         transform=ax.transAxes, color=C_PRIMARY, clip_on=False, zorder=4,
     ))
+    ax.add_patch(Rectangle(
+        (0, page.y(footer_h - 0.015)), 1, page.y(0.015),
+        transform=ax.transAxes, color=C_GOLD, clip_on=False, zorder=5,
+    ))
     disclaimer = "本报告仅供合格投资者及合作渠道参考，不构成投资建议。过往业绩不代表未来表现，市场有风险，投资需谨慎。"
-    _lv_text(ax, page, fig_w / 2, footer_h / 2, disclaimer, fp, size=7.5, color="white", ha="center")
+    # The red bar is zorder 4. Text at the default zorder sits underneath it,
+    # which is why the disclaimer disappeared.
+    _lv_text(
+        ax, page, fig_w / 2, footer_h * 0.46, disclaimer, fp,
+        size=8, color="white", ha="center", zorder=7,
+    )
 
     ax.add_patch(Rectangle(
         (page.x(0.08), page.y(0.08)), page.x(fig_w - 0.16), page.y(fig_h - 0.16),
@@ -2194,7 +2257,7 @@ def ret_color(val: float) -> str:
     return C_TEXT
 
 
-def draw_text(ax, x, y, text, fp, size=12, color=C_TEXT, weight="normal", ha="left", va="center"):
+def draw_text(ax, x, y, text, fp, size=12, color=C_TEXT, weight="normal", ha="left", va="center", zorder=3):
     if fp is not None:
         # Copy the selected face. Reopening the file by path loads face 0,
         # which is Japanese in a Noto CJK collection.
@@ -2205,9 +2268,13 @@ def draw_text(ax, x, y, text, fp, size=12, color=C_TEXT, weight="normal", ha="le
         ax.text(
             x, y, text,
             fontproperties=font_props, fontsize=size, color=color, ha=ha, va=va,
+            zorder=zorder, clip_on=False,
         )
         return
-    ax.text(x, y, text, fontsize=size, color=color, weight=weight, ha=ha, va=va)
+    ax.text(
+        x, y, text, fontsize=size, color=color, weight=weight, ha=ha, va=va,
+        zorder=zorder, clip_on=False,
+    )
 
 
 def draw_kpi_card(ax, x, y, w, h, label, value, fp, value_color=None):

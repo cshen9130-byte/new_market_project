@@ -3915,7 +3915,13 @@ export async function getFundValuationCalendarSummary(rawBeianHao: string): Prom
             attachment_filename
      FROM ops_email_valuation_records
      WHERE ${clause} AND valuation_date IS NOT NULL
-     ORDER BY valuation_date ASC, id DESC`,
+     ORDER BY valuation_date ASC,
+       CASE
+         WHEN COALESCE(attachment_filename, '') ~* '\\.(xls|xlsx)$' THEN 0
+         WHEN COALESCE(attachment_filename, '') ~* '\\.pdf$' THEN 2
+         ELSE 1
+       END,
+       id DESC`,
     params,
   )
 

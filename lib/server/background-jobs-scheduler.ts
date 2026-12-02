@@ -563,6 +563,8 @@ cron.schedule("30 18 * * 1-5", () => {
         runScheduledStrategyEnvironment()
         const { runScheduledWeeklyReviewStrategyNav } = await import("./weekly-review-strategy-nav")
         runScheduledWeeklyReviewStrategyNav()
+        const { runScheduledDabanConceptRefresh } = await import("./daban-hot-themes-daily")
+        runScheduledDabanConceptRefresh()
       } catch (e) {
         console.error("[strategy-environment] scheduler error:", e)
       }
