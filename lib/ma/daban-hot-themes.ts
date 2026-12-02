@@ -1,8 +1,11 @@
 /**
- * Same rules as the 打板 / 大题材 chart:
- * weekly equal-weight 打板 (zero-fill a week with fewer than 8 continuous
- * reporters), and a 大题材 whose 20-day heat segment lasts at least 15
- * sessions with a theme-index gain of at least 15%.
+ * 打板 weekly equal-weight index, plus theme tiers for the hot-theme chart.
+ *
+ * Heat is a concept index's daily return rank (top 10), not a limit-up count.
+ * A rolling 7-of-20 top-10 rule splits grinding mainlines such as 商业航天, so
+ * the 3-of-20 flag only marks activity. A theme becomes an absolute mainline
+ * when three related boards are in heat together and the leader runs at least
+ * 30 sessions for a 25% gain. An unlinked board needs 25 sessions and 30%.
  */
 
 export const DABAN_THEME_START = "2024-09-20"
@@ -11,9 +14,18 @@ export const DABAN_MAX_GAP_DAYS = 12
 export const THEME_HOT_RANK = 10
 export const THEME_HEAT_WINDOW = 20
 export const THEME_HEAT_MIN_HITS = 3
-export const THEME_MIN_SEGMENT_DAYS = 15
-export const THEME_MIN_SEGMENT_RETURN = 0.15
+export const THEME_MIN_SEGMENT_DAYS = 10
+export const THEME_MIN_SEGMENT_RETURN = 0.1
 export const THEME_OTHER_MIN_DAYS = 2
+export const THEME_TIER_RULE = "v2-family"
+export const THEME_FAMILY_MIN_MEMBERS = 3
+export const THEME_ABSOLUTE_MIN_DAYS = 30
+export const THEME_ABSOLUTE_MIN_RETURN = 0.25
+export const THEME_SECONDARY_MIN_DAYS = 25
+export const THEME_SECONDARY_MIN_RETURN = 0.3
+
+export const THEME_TIER_NOTE =
+  "绝对主线：同一产业链至少 3 个概念的热度片段互相重叠，且领涨的那条不少于 30 个交易日、涨幅不少于 25%，合成一行。次级主线：没有这组联动，但单段不少于 25 个交易日且涨幅不少于 30%。涨幅不到 30% 的脉冲不画。全样本累计为负的记成假主线。热度是概念指数日涨幅进入前 10（近 20 日不少于 3 天），不是涨停家数。条上的数字是领涨概念指数在该段的涨幅。"
 
 export type NavPoint = { date: string; nav: number }
 
@@ -39,6 +51,43 @@ export type MajorTheme = {
   fullReturn: number
   segments: ThemeSegment[]
 }
+
+export type ThemeTier = "absolute" | "secondary" | "fake"
+
+export type ClassifiedTheme = {
+  name: string
+  tier: ThemeTier
+  bestReturn: number
+  fullReturn: number
+  segments: ThemeSegment[]
+  /** Sibling boards that put this row in the absolute tier. */
+  detail: string | null
+}
+
+const THEME_FAMILIES: { label: string; members: readonly string[] }[] = [
+  {
+    label: "AI",
+    members: [
+      "华为昇腾",
+      "华为欧拉",
+      "华为鲲鹏",
+      "中国AI 50",
+      "智谱AI",
+      "AI PC",
+      "共封装光学(CPO)",
+      "液冷服务器",
+      "光纤概念",
+      "铜缆高速连接",
+      "PCB概念",
+      "F5G概念",
+      "国家大基金持股",
+    ],
+  },
+  {
+    label: "商业航天",
+    members: ["商业航天", "卫星导航", "大飞机", "航空发动机", "军工信息化"],
+  },
+]
 
 export function daysBetween(earlier: string, later: string): number {
   const a = Date.parse(`${earlier}T00:00:00Z`)
@@ -230,13 +279,120 @@ export function selectMajorThemes(input: {
     })
   }
 
-  themes.sort((a, b) => {
-    const as = a.segments.find((segment) => segment.role === "best")?.start ?? ""
-    const bs = b.segments.find((segment) => segment.role === "best")?.start ?? ""
-    if (as !== bs) return as < bs ? -1 : 1
-    return a.name.localeCompare(b.name, "zh")
-  })
+  themes.sort(compareThemes)
   return themes
+}
+
+function bestSegment(theme: MajorTheme): ThemeSegment | null {
+  return theme.segments.find((segment) => segment.role === "best") ?? theme.segments[0] ?? null
+}
+
+function segmentsOverlap(a: ThemeSegment, b: ThemeSegment): boolean {
+  return a.start <= b.end && b.start <= a.end
+}
+
+function isIndexBoard(name: string): boolean {
+  return /指数|同花顺/.test(name)
+}
+
+function compareThemes(a: { name: string; segments: ThemeSegment[] }, b: { name: string; segments: ThemeSegment[] }): number {
+  const as = a.segments.find((segment) => segment.role === "best")?.start ?? a.segments[0]?.start ?? ""
+  const bs = b.segments.find((segment) => segment.role === "best")?.start ?? b.segments[0]?.start ?? ""
+  if (as !== bs) return as < bs ? -1 : 1
+  return a.name.localeCompare(b.name, "zh")
+}
+
+/**
+ * Turn activity segments into absolute / secondary / fake rows.
+ * Related boards that overlap become one absolute row. Everything else needs
+ * a longer, stronger segment of its own, or it is dropped as a pulse.
+ */
+export function classifyThemeTiers(themes: MajorTheme[]): ClassifiedTheme[] {
+  const pool = themes.filter((theme) => !isIndexBoard(theme.name) && bestSegment(theme))
+  const consumed = new Set<string>()
+  const out: ClassifiedTheme[] = []
+
+  for (const family of THEME_FAMILIES) {
+    const members = pool.filter((theme) => family.members.includes(theme.name))
+    const groups = overlappingGroups(members)
+    const waves: ThemeSegment[] = []
+    const names: string[] = []
+    for (const group of groups) {
+      if (group.length < THEME_FAMILY_MIN_MEMBERS) continue
+      const leads = group.filter((theme) => {
+        const best = bestSegment(theme)
+        return best != null && best.days >= THEME_ABSOLUTE_MIN_DAYS && best.ret >= THEME_ABSOLUTE_MIN_RETURN
+      })
+      if (!leads.length) continue
+      const lead = leads.reduce((a, b) => ((bestSegment(b)?.ret ?? 0) > (bestSegment(a)?.ret ?? 0) ? b : a))
+      const best = bestSegment(lead)
+      if (!best) continue
+      waves.push({ ...best, role: "best" })
+      for (const theme of group) {
+        consumed.add(theme.name)
+        if (!names.includes(theme.name)) names.push(theme.name)
+      }
+    }
+    if (!waves.length) continue
+    waves.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0))
+    const top = waves.reduce((a, b) => (b.ret > a.ret ? b : a))
+    out.push({
+      name: family.label,
+      tier: "absolute",
+      bestReturn: top.ret,
+      fullReturn: Math.max(...members.filter((theme) => consumed.has(theme.name)).map((theme) => theme.fullReturn)),
+      segments: waves,
+      detail: names.join("、"),
+    })
+  }
+
+  for (const theme of pool) {
+    if (consumed.has(theme.name)) continue
+    const best = bestSegment(theme)
+    if (!best || best.days < THEME_SECONDARY_MIN_DAYS || best.ret < THEME_SECONDARY_MIN_RETURN) continue
+    const fake = theme.fullReturn < 0 || theme.kind === "fake"
+    out.push({
+      name: theme.name,
+      tier: fake ? "fake" : "secondary",
+      bestReturn: best.ret,
+      fullReturn: theme.fullReturn,
+      segments: [{ ...best, role: "best" }],
+      detail: null,
+    })
+  }
+
+  out.sort(compareThemes)
+  return out
+}
+
+function overlappingGroups(themes: MajorTheme[]): MajorTheme[][] {
+  const parent = themes.map((_, index) => index)
+  const find = (index: number): number => {
+    let cursor = index
+    while (parent[cursor] !== cursor) cursor = parent[cursor]
+    return cursor
+  }
+  const unite = (a: number, b: number) => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent[rb] = ra
+  }
+  for (let i = 0; i < themes.length; i++) {
+    const left = bestSegment(themes[i])
+    if (!left) continue
+    for (let j = i + 1; j < themes.length; j++) {
+      const right = bestSegment(themes[j])
+      if (right && segmentsOverlap(left, right)) unite(i, j)
+    }
+  }
+  const groups = new Map<number, MajorTheme[]>()
+  themes.forEach((theme, index) => {
+    const root = find(index)
+    const list = groups.get(root) ?? []
+    list.push(theme)
+    groups.set(root, list)
+  })
+  return [...groups.values()]
 }
 
 function heatRuns(

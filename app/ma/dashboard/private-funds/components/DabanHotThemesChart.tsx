@@ -2,13 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react"
 import ReactECharts from "echarts-for-react"
+import { THEME_TIER_NOTE } from "@/lib/ma/daban-hot-themes"
 import type { DabanHotThemesPayload } from "@/lib/server/daban-hot-themes"
 
-const REAL = "#c62828"
-const REAL_SOFT = "#f3c1c1"
+const ABSOLUTE = "#c62828"
+const SECONDARY = "#f06292"
 const FAKE = "#b8860b"
-const FAKE_SOFT = "#d9d9d9"
 const INDEX = "#3d6f9c"
+const TIER_COLOR = { absolute: ABSOLUTE, secondary: SECONDARY, fake: FAKE } as const
 
 function pct(value: number): string {
   return `${Math.round(value * 100)}%`
@@ -45,8 +46,15 @@ export function DabanHotThemesChart() {
         <div className="rounded-xl border border-border/60 bg-white p-3 shadow-sm">
           <ReactECharts option={option} style={{ height, width: "100%" }} notMerge lazyUpdate />
           <p className="mt-2 text-xs leading-5 text-zinc-500">
-            大题材沿用同一套规则：20 日热度（近 20 个交易日里涨幅进入前 10 的天数不少于 3）的连续片段不少于 15 个交易日，且这段题材指数涨幅不少于 15%。条上的数字是题材指数自己的涨幅。全样本累计涨幅为负的记成假主线。打板是周频等权，当周连续有净值的产品不足 8 只时该周收益记 0。样本 {data.fundCount} 只。
+            {THEME_TIER_NOTE}打板是周频等权，当周连续有净值的产品不足 8 只时该周收益记 0。样本 {data.fundCount} 只。
           </p>
+          {data.themes
+            .filter((theme) => theme.tier === "absolute" && theme.detail)
+            .map((theme) => (
+              <p key={theme.name} className="text-xs leading-5 text-zinc-500">
+                {theme.name} 的联动概念：{theme.detail}
+              </p>
+            ))}
           {data.themeNote && <p className="mt-1 text-xs text-zinc-500">{data.themeNote}</p>}
         </div>
       )}
@@ -58,15 +66,12 @@ function buildOption(data: DabanHotThemesPayload) {
   const themes = data.themes
   const names = themes.map((theme) => theme.name)
   const hasThemes = names.length > 0
-  const bars: { value: [string, number, string]; itemStyle: { color: string }; label: { show: boolean; formatter: string } }[] = []
+  const bars: { value: [string, number, string, string]; itemStyle: { color: string } }[] = []
   themes.forEach((theme, index) => {
     for (const segment of theme.segments) {
-      const best = segment.role === "best"
-      const fake = theme.kind === "fake"
       bars.push({
-        value: [segment.start, index, segment.end],
-        itemStyle: { color: best ? (fake ? FAKE : REAL) : (fake ? FAKE_SOFT : REAL_SOFT) },
-        label: { show: best, formatter: pct(segment.ret) },
+        value: [segment.start, index, segment.end, pct(segment.ret)],
+        itemStyle: { color: TIER_COLOR[theme.tier] },
       })
     }
   })
@@ -79,8 +84,8 @@ function buildOption(data: DabanHotThemesPayload) {
       left: "center",
       top: 4,
       textStyle: { fontSize: 16, fontWeight: 600, color: "#18181b" },
-      subtext: `${data.start} 至 ${data.end}；打板为周频等权（当周至少 8 只，已剔除存续缺口周）。浅色条为同一题材的其他热度片段。`,
-      subtextStyle: { fontSize: 11, color: "#71717a", width: 860, overflow: "break" },
+      subtext: `${data.start} 至 ${data.end}`,
+      subtextStyle: { fontSize: 11, color: "#71717a" },
       itemGap: 6,
     },
     legend: {
@@ -89,9 +94,9 @@ function buildOption(data: DabanHotThemesPayload) {
       itemHeight: 8,
       textStyle: { fontSize: 11, color: "#3f3f46" },
       data: [
-        { name: "最佳主线片段（真大题材）", icon: "roundRect", itemStyle: { color: REAL } },
-        { name: "最佳主线片段（假主线）", icon: "roundRect", itemStyle: { color: FAKE } },
-        { name: "同一题材的其他热度片段", icon: "roundRect", itemStyle: { color: REAL_SOFT } },
+        { name: "绝对主线", icon: "roundRect", itemStyle: { color: ABSOLUTE } },
+        { name: "次级主线", icon: "roundRect", itemStyle: { color: SECONDARY } },
+        { name: "假主线", icon: "roundRect", itemStyle: { color: FAKE } },
         { name: "打板等权累计" },
         { name: "中证1000累计" },
       ],
@@ -137,7 +142,10 @@ function buildOption(data: DabanHotThemesPayload) {
         gridIndex: 1,
         data: hasThemes ? names : [" "],
         inverse: true,
-        axisLabel: { color: "#3f3f46", fontSize: 11 },
+        axisLabel: {
+          fontSize: 11,
+          color: (name: string) => TIER_COLOR[themes.find((theme) => theme.name === name)?.tier ?? "secondary"],
+        },
         axisTick: { show: false },
         splitLine: { show: true, lineStyle: { color: "#f4f4f5" } },
       },
@@ -150,12 +158,12 @@ function buildOption(data: DabanHotThemesPayload) {
         yAxisIndex: 0,
         showSymbol: false,
         data: data.line.map((point) => [point.date, Number(point.level.toFixed(4))]),
-        lineStyle: { color: REAL, width: 2 },
-        itemStyle: { color: REAL },
+        lineStyle: { color: ABSOLUTE, width: 2 },
+        itemStyle: { color: ABSOLUTE },
         endLabel: {
           show: true,
           formatter: (params: { value: [string, number] }) => Number(params.value[1]).toFixed(2),
-          color: REAL,
+          color: ABSOLUTE,
           fontSize: 11,
         },
       },
@@ -176,30 +184,29 @@ function buildOption(data: DabanHotThemesPayload) {
         },
       },
       {
-        name: "最佳主线片段（真大题材）",
+        name: "绝对主线",
         type: "custom",
         xAxisIndex: 1,
         yAxisIndex: 1,
-        data: bars.filter((bar) => bar.itemStyle.color === REAL),
+        data: bars.filter((bar) => bar.itemStyle.color === ABSOLUTE),
         renderItem,
         encode: { x: [0, 2], y: 1 },
-        label: { show: true, position: "right", fontSize: 10, color: "#7f1d1d" },
       },
       {
-        name: "最佳主线片段（假主线）",
+        name: "次级主线",
+        type: "custom",
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: bars.filter((bar) => bar.itemStyle.color === SECONDARY),
+        renderItem,
+        encode: { x: [0, 2], y: 1 },
+      },
+      {
+        name: "假主线",
         type: "custom",
         xAxisIndex: 1,
         yAxisIndex: 1,
         data: bars.filter((bar) => bar.itemStyle.color === FAKE),
-        renderItem,
-        encode: { x: [0, 2], y: 1 },
-      },
-      {
-        name: "同一题材的其他热度片段",
-        type: "custom",
-        xAxisIndex: 1,
-        yAxisIndex: 1,
-        data: bars.filter((bar) => bar.itemStyle.color === REAL_SOFT || bar.itemStyle.color === FAKE_SOFT),
         renderItem,
         encode: { x: [0, 2], y: 1 },
       },
@@ -225,9 +232,22 @@ function renderItem(
   const clipped = clipRect(x, y, width, height, params.coordSys)
   if (!clipped) return
   return {
-    type: "rect",
-    shape: clipped,
-    style: api.style(),
+    type: "group",
+    children: [
+      { type: "rect", shape: clipped, style: api.style() },
+      {
+        type: "text",
+        style: {
+          text: String(api.value(3) ?? ""),
+          x: Math.min(clipped.x + clipped.width + 4, params.coordSys.x + params.coordSys.width - 28),
+          y: start[1],
+          fill: "#3f3f46",
+          fontSize: 10,
+          align: "left",
+          verticalAlign: "middle",
+        },
+      },
+    ],
   }
 }
 

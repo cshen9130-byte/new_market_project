@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict"
 import test from "node:test"
-import { buildDabanWeeklyIndex, isoWeekKey, selectMajorThemes } from "./daban-hot-themes"
+import { buildDabanWeeklyIndex, classifyThemeTiers, isoWeekKey, selectMajorThemes, type MajorTheme } from "./daban-hot-themes"
 
 test("iso week keeps Friday 2024-09-20 with the days before it", () => {
   assert.equal(isoWeekKey("2024-09-20"), isoWeekKey("2024-09-16"))
@@ -68,4 +68,45 @@ test("a concept needs 15 heat days and 15 percent before it is a major theme", (
   assert.equal(themes[0].name, "主线")
   assert.equal(themes[0].kind, "real")
   assert.ok(themes[0].bestReturn >= 0.15)
+})
+
+function board(name: string, start: string, end: string, days: number, ret: number, full = 0.4): MajorTheme {
+  return {
+    name,
+    kind: full < 0 ? "fake" : "real",
+    bestReturn: ret,
+    fullReturn: full,
+    segments: [{ start, end, days, ret, role: "best" }],
+  }
+}
+
+test("three overlapping related boards become one absolute row", () => {
+  const rows = classifyThemeTiers([
+    board("华为欧拉", "2024-09-03", "2024-11-13", 45, 1.05),
+    board("华为昇腾", "2024-09-10", "2024-11-01", 32, 0.55),
+    board("华为鲲鹏", "2024-09-03", "2024-11-01", 37, 0.58),
+    board("商业航天", "2025-12-05", "2026-01-23", 34, 0.33),
+    board("卫星导航", "2025-12-24", "2026-01-23", 21, 0.2),
+    board("大飞机", "2025-12-24", "2026-01-27", 23, 0.17),
+    board("人形机器人", "2025-01-09", "2025-03-19", 44, 0.46),
+    board("毛发医疗", "2025-05-28", "2025-07-28", 43, 0.18),
+    board("金属铅", "2025-11-13", "2026-01-15", 44, 0.17),
+    board("兵装重组概念", "2025-05-19", "2025-09-05", 79, 0.48, -0.2),
+  ])
+  const names = rows.map((row) => `${row.tier}:${row.name}`)
+  assert.deepEqual(names, ["absolute:AI", "secondary:人形机器人", "fake:兵装重组概念", "absolute:商业航天"])
+  assert.equal(rows[0].segments.length, 1)
+  assert.equal(rows[0].segments[0].ret, 1.05)
+  assert.match(rows[0].detail ?? "", /华为欧拉/)
+  assert.equal(rows[3].segments[0].ret, 0.33)
+})
+
+test("two related boards stay separate and a short pop is dropped", () => {
+  const rows = classifyThemeTiers([
+    board("华为欧拉", "2024-09-03", "2024-11-13", 45, 1.05),
+    board("华为昇腾", "2024-09-10", "2024-11-01", 32, 0.55),
+    board("数据安全", "2024-09-19", "2024-10-25", 22, 0.52),
+  ])
+  assert.deepEqual(rows.map((row) => row.name), ["华为欧拉", "华为昇腾"])
+  assert.ok(rows.every((row) => row.tier === "secondary"))
 })

@@ -2,10 +2,11 @@ import { query, rawQuery } from "@/lib/db"
 import { shareClassFromProductName } from "@/lib/server/share-class-product"
 import {
   DABAN_THEME_START,
-  THEME_HEAT_MIN_HITS,
+  THEME_TIER_RULE,
   buildDabanWeeklyIndex,
+  classifyThemeTiers,
   selectMajorThemes,
-  type MajorTheme,
+  type ClassifiedTheme,
   type NavPoint,
   type WeeklyIndexPoint,
 } from "@/lib/ma/daban-hot-themes"
@@ -16,7 +17,7 @@ export type DabanHotThemesPayload = {
   fundCount: number
   asOf: string | null
   line: WeeklyIndexPoint[]
-  themes: MajorTheme[]
+  themes: ClassifiedTheme[]
   themeNote: string | null
 }
 
@@ -48,7 +49,7 @@ export async function loadDabanHotThemes(): Promise<DabanHotThemesPayload> {
        (SELECT max(trade_date)::text FROM derived_concept_index_daily) AS concept_max,
        (SELECT count(*)::int FROM derived_concept_index_daily) AS concept_rows`,
   ).catch(() => [{ nav_max: null, concept_max: null, concept_rows: 0 }])
-  const key = `${THEME_HEAT_MIN_HITS}|${stamp[0]?.nav_max ?? ""}|${stamp[0]?.concept_max ?? ""}|${stamp[0]?.concept_rows ?? 0}`
+  const key = `${THEME_TIER_RULE}|${stamp[0]?.nav_max ?? ""}|${stamp[0]?.concept_max ?? ""}|${stamp[0]?.concept_rows ?? 0}`
   const slot = cacheSlot()
   if (slot.entry && slot.entry.key === key && Date.now() - slot.entry.at < CACHE_MS) return slot.entry.payload
 
@@ -160,7 +161,7 @@ async function loadNavs(beians: string[]): Promise<Map<string, NavPoint[]>> {
   return out
 }
 
-async function loadThemes(): Promise<{ themes: MajorTheme[]; names: number }> {
+async function loadThemes(): Promise<{ themes: ClassifiedTheme[]; names: number }> {
   const rows = await query<{ trade_date: string; board_name: string; close: number }>(
     `SELECT trade_date::text AS trade_date, board_name, close::float8 AS close
      FROM derived_concept_index_daily
@@ -187,9 +188,11 @@ async function loadThemes(): Promise<{ themes: MajorTheme[]; names: number }> {
   dates.sort()
   return {
     names: byName.size,
-    themes: selectMajorThemes({
-      dates,
-      series: [...byName.entries()].map(([name, closes]) => ({ name, closes })),
-    }),
+    themes: classifyThemeTiers(
+      selectMajorThemes({
+        dates,
+        series: [...byName.entries()].map(([name, closes]) => ({ name, closes })),
+      }),
+    ),
   }
 }
