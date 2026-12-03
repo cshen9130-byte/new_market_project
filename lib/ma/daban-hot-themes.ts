@@ -36,6 +36,12 @@ export type WeeklyIndexPoint = {
   reporters: number
 }
 
+/** One 打板 product, rebased to 1 on its first week. Null weeks have no nav and break the line. */
+export type DabanFundLine = {
+  name: string
+  levels: (number | null)[]
+}
+
 export type ThemeSegment = {
   start: string
   end: string
@@ -113,6 +119,73 @@ function average(values: number[]): number {
   return values.reduce((sum, value) => sum + value, 0) / values.length
 }
 
+type WeekSlot = { key: string; end: string }
+
+function weekSlots(start: string, tradingDays: string[]): WeekSlot[] {
+  const weeks: WeekSlot[] = []
+  for (const day of tradingDays) {
+    if (day < start) continue
+    const key = isoWeekKey(day)
+    const last = weeks[weeks.length - 1]
+    if (last?.key === key) last.end = day
+    else weeks.push({ key, end: day })
+  }
+  return weeks
+}
+
+function navByWeek(points: NavPoint[]): Map<string, NavPoint> {
+  const byWeek = new Map<string, NavPoint>()
+  for (const point of points) {
+    if (!(point.nav > 0) || !point.date) continue
+    const key = isoWeekKey(point.date)
+    const prev = byWeek.get(key)
+    if (!prev || point.date >= prev.date) byWeek.set(key, point)
+  }
+  return byWeek
+}
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000
+}
+
+export function buildDabanFundLines(input: {
+  start: string
+  tradingDays: string[]
+  funds: { name: string; id?: string; points: NavPoint[] }[]
+}): DabanFundLine[] {
+  const weeks = weekSlots(input.start, input.tradingDays)
+  if (!weeks.length) return []
+  const drafts: { name: string; id: string; levels: (number | null)[] }[] = []
+  for (const fund of input.funds) {
+    const byWeek = navByWeek(fund.points)
+    let base: number | null = null
+    let count = 0
+    const levels: (number | null)[] = []
+    for (const week of weeks) {
+      const cur = byWeek.get(week.key)
+      if (!cur) {
+        levels.push(null)
+        continue
+      }
+      if (base == null) base = cur.nav
+      levels.push(round4(cur.nav / base))
+      count += 1
+    }
+    if (count < 2) continue
+    drafts.push({ name: fund.name.trim() || fund.id || "未命名", id: fund.id ?? "", levels })
+  }
+  const counts = new Map<string, number>()
+  for (const line of drafts) counts.set(line.name, (counts.get(line.name) ?? 0) + 1)
+  const seen = new Map<string, number>()
+  return drafts.map((line) => {
+    if ((counts.get(line.name) ?? 0) < 2) return { name: line.name, levels: line.levels }
+    if (line.id) return { name: `${line.name}（${line.id}）`, levels: line.levels }
+    const n = (seen.get(line.name) ?? 0) + 1
+    seen.set(line.name, n)
+    return { name: `${line.name} (${n})`, levels: line.levels }
+  })
+}
+
 export function buildDabanWeeklyIndex(input: {
   start: string
   tradingDays: string[]
@@ -124,27 +197,10 @@ export function buildDabanWeeklyIndex(input: {
   const start = input.start
   const minFunds = input.minFunds ?? DABAN_MIN_WEEK_FUNDS
   const maxGapDays = input.maxGapDays ?? DABAN_MAX_GAP_DAYS
-  const days = input.tradingDays.filter((day) => day >= start)
-  if (!days.length) return []
+  const weeks = weekSlots(start, input.tradingDays)
+  if (!weeks.length) return []
 
-  const weeks: { key: string; end: string }[] = []
-  for (const day of days) {
-    const key = isoWeekKey(day)
-    const last = weeks[weeks.length - 1]
-    if (last?.key === key) last.end = day
-    else weeks.push({ key, end: day })
-  }
-
-  const fundWeeks = input.funds.map((points) => {
-    const byWeek = new Map<string, NavPoint>()
-    for (const point of points) {
-      if (!(point.nav > 0) || !point.date) continue
-      const key = isoWeekKey(point.date)
-      const prev = byWeek.get(key)
-      if (!prev || point.date >= prev.date) byWeek.set(key, point)
-    }
-    return byWeek
-  })
+  const fundWeeks = input.funds.map((points) => navByWeek(points))
 
   let level = 1
   const firstClose = closeOnOrBefore(input.indexClose, weeks[0]?.end ?? start)

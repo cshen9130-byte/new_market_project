@@ -3,7 +3,7 @@
  */
 import assert from "node:assert/strict"
 import test from "node:test"
-import { buildDabanWeeklyIndex, classifyThemeTiers, isoWeekKey, selectMajorThemes, type MajorTheme } from "./daban-hot-themes"
+import { buildDabanFundLines, buildDabanWeeklyIndex, classifyThemeTiers, isoWeekKey, selectMajorThemes, type MajorTheme } from "./daban-hot-themes"
 
 test("iso week keeps Friday 2024-09-20 with the days before it", () => {
   assert.equal(isoWeekKey("2024-09-20"), isoWeekKey("2024-09-16"))
@@ -29,6 +29,61 @@ test("a week with fewer than 8 continuous reporters is filled with zero", () => 
   assert.equal(points[2].reporters, 0)
   assert.ok(Math.abs(points[2].level - 1.1) < 1e-9)
   assert.ok(Math.abs((points[2].indexLevel ?? 0) - 1.2) < 1e-9)
+})
+
+test("each product line rebases to 1 and stays aligned with the weekly index", () => {
+  const tradingDays = ["2024-09-20", "2024-09-27", "2024-10-04"]
+  const indexClose = new Map([
+    ["2024-09-20", 100],
+    ["2024-09-27", 100],
+    ["2024-10-04", 100],
+  ])
+  const funds = [
+    {
+      name: "甲",
+      id: "A",
+      points: [
+        { date: "2024-09-20", nav: 2 },
+        { date: "2024-09-27", nav: 2.2 },
+        { date: "2024-10-04", nav: 2 },
+      ],
+    },
+    {
+      name: "乙",
+      id: "B",
+      points: [
+        { date: "2024-09-20", nav: 1 },
+        { date: "2024-10-04", nav: 1.5 },
+      ],
+    },
+    {
+      name: "甲",
+      id: "C",
+      points: [
+        { date: "2024-09-20", nav: 1 },
+        { date: "2024-09-27", nav: 1 },
+      ],
+    },
+    {
+      name: "丙",
+      points: [{ date: "2024-09-20", nav: 1 }],
+    },
+  ]
+  const index = buildDabanWeeklyIndex({
+    start: "2024-09-20",
+    tradingDays,
+    indexClose,
+    funds: funds.map((fund) => fund.points),
+    minFunds: 1,
+  })
+  const lines = buildDabanFundLines({ start: "2024-09-20", tradingDays, funds })
+  assert.equal(lines.length, 3)
+  assert.deepEqual(lines[0].levels, [1, 1.1, 1])
+  assert.deepEqual(lines[1].levels, [1, null, 1.5])
+  assert.equal(lines[0].name, "甲（A）")
+  assert.equal(lines[2].name, "甲（C）")
+  assert.equal(lines[1].name, "乙")
+  for (const line of lines) assert.equal(line.levels.length, index.length)
 })
 
 test("a nav jump across a survival gap is not a weekly return", () => {

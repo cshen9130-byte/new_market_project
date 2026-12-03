@@ -3,6 +3,7 @@
  */
 
 import { query } from "@/lib/db"
+import { lookupSbpc20InferredHolding } from "@/lib/server/sbpc20-inferred-holdings"
 import {
   pickRowCost,
   pickRowMarketValue,
@@ -278,6 +279,29 @@ export function mapValuationRowsToHoldings(
       && ["derivative", "option", "stock", "bond", "fund_or_stock", "private_fund"].includes(rowKind),
     )
 
+    // Keep the masked subject code. A distinct subject name is what stops the
+    // unique key from collapsing every *** line into one row.
+    let subjectName = String(row.name ?? "")
+    const inferred = lookupSbpc20InferredHolding({
+      productCode: meta.productCode,
+      fundName: meta.fundName,
+      valuationDate: meta.valuationDate,
+      subjectCode: String(row.code ?? ""),
+      subjectName,
+      quantity,
+    })
+    if (inferred) {
+      subjectName = inferred.name
+      extra.inferred_holding = {
+        ts_code: inferred.tsCode,
+        name: inferred.name,
+        confidence: inferred.confidence,
+        method: "2026-11-30 收盘价对照涨停价，数量与估值表一致",
+        note: inferred.note,
+        original_subject_name: "***",
+      }
+    }
+
     return {
       valuationRecordId: meta.valuationRecordId,
       productCode: meta.productCode,
@@ -286,7 +310,7 @@ export function mapValuationRowsToHoldings(
       rowIndex,
       subjectCode: String(row.code ?? ""),
       originalSubjectCode: strOrNull(row.original_code),
-      subjectName: String(row.name ?? ""),
+      subjectName,
       symbol: resolveFundHoldingCode(
         String(row.code ?? ""),
         String(row.name ?? ""),

@@ -1,28 +1,28 @@
 import { NextResponse } from "next/server"
 import { query } from "@/lib/db"
+import { loadPublicEnhancedMetricPatches } from "@/lib/server/public-enhanced-index-fund"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
 const ALLOWED_SORT: Record<string, string> = {
-  product_name: "fund_name",
-  latest_nav_date: "latest_nav_date",
-  ret_ytd: "ret_ytd",
-  ret_ann: "ret_ann_since_inception",
+  product_name: "COALESCE(short_name, full_name)",
+  latest_nav_date: "COALESCE(nav_end_date, snapshot_nav_date)",
   inception_date: "inception_date",
 }
 
-interface PublicFundRow {
+interface ShareListRow {
   fund_code: string
   fund_name: string
   fund_company: string | null
   latest_nav_date: string | null
-  ret_ytd: string | null
-  ret_ann_since_inception: string | null
   inception_date: string | null
 }
 
-/** Public mutual fund list — queries public_fund_info when available. */
+/**
+ * 公募指增 picker list. The 周度回顾 universe is public_enhanced_index_share,
+ * one row per Choice share class (000311.OF).
+ */
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url)
   const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10))
@@ -46,15 +46,17 @@ export async function GET(req: Request) {
     let pi = 1
 
     conditions.push(`(
-      fund_name ILIKE $${pi}
+      short_name ILIKE $${pi}
+      OR full_name ILIKE $${pi}
       OR fund_code ILIKE $${pi}
-      OR COALESCE(fund_company, '') ILIKE $${pi}
+      OR choice_code ILIKE $${pi}
+      OR COALESCE(manager_company, '') ILIKE $${pi}
     )`)
     params.push(`%${keyword}%`)
     pi++
 
     if (cutoffDate) {
-      conditions.push(`(latest_nav_date IS NULL OR latest_nav_date <= $${pi})`)
+      conditions.push(`(COALESCE(nav_end_date, snapshot_nav_date) IS NULL OR COALESCE(nav_end_date, snapshot_nav_date) <= $${pi}::date)`)
       params.push(cutoffDate)
       pi++
     }
@@ -62,38 +64,44 @@ export async function GET(req: Request) {
     const where = `WHERE ${conditions.join(" AND ")}`
 
     const countRows = await query<{ n: string }>(
-      `SELECT COUNT(*)::text AS n FROM public_fund_info ${where}`,
+      `SELECT COUNT(*)::text AS n FROM public_enhanced_index_share ${where}`,
       params,
     )
     const total = parseInt(countRows[0]?.n || "0", 10)
-    const totalPages = Math.max(1, Math.ceil(total / pageSize))
+    const totalPages = total === 0 ? 0 : Math.max(1, Math.ceil(total / pageSize))
 
-    const rows = await query<PublicFundRow>(
+    const rows = await query<ShareListRow>(
       `SELECT
-         fund_code,
-         fund_name,
-         fund_company,
-         latest_nav_date::text AS latest_nav_date,
-         ret_ytd::text AS ret_ytd,
-         ret_ann_since_inception::text AS ret_ann_since_inception,
+         choice_code AS fund_code,
+         COALESCE(NULLIF(BTRIM(short_name), ''), NULLIF(BTRIM(full_name), ''), choice_code) AS fund_name,
+         manager_company AS fund_company,
+         COALESCE(nav_end_date, snapshot_nav_date)::text AS latest_nav_date,
          inception_date::text AS inception_date
-       FROM public_fund_info
+       FROM public_enhanced_index_share
        ${where}
-       ORDER BY ${sortCol} ${sortDir} NULLS LAST, fund_code ASC
+       ORDER BY ${sortCol} ${sortDir} NULLS LAST, choice_code ASC
        LIMIT $${pi} OFFSET $${pi + 1}`,
       [...params, pageSize, offset],
     )
 
+    const metrics = await loadPublicEnhancedMetricPatches(
+      rows.map((row) => row.fund_code),
+      cutoffDate,
+    )
+
     return NextResponse.json({
-      data: rows.map((row) => ({
-        fund_code: row.fund_code,
-        fund_name: row.fund_name,
-        fund_company: row.fund_company,
-        latest_nav_date: row.latest_nav_date,
-        ret_ytd: row.ret_ytd,
-        ret_ann_since_inception: row.ret_ann_since_inception,
-        inception_date: row.inception_date,
-      })),
+      data: rows.map((row) => {
+        const metric = metrics.get(row.fund_code)
+        return {
+          fund_code: row.fund_code,
+          fund_name: row.fund_name,
+          fund_company: row.fund_company,
+          latest_nav_date: metric?.latest_nav_date ?? row.latest_nav_date,
+          ret_ytd: metric?.ret_ytd ?? null,
+          ret_ann_since_inception: metric?.ret_ann_since_inception ?? null,
+          inception_date: row.inception_date,
+        }
+      }),
       total,
       page,
       pageSize,
@@ -101,7 +109,7 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    if (msg.includes("public_fund_info") && msg.includes("does not exist")) {
+    if (msg.includes("public_enhanced_index") && msg.includes("does not exist")) {
       return NextResponse.json({ data: [], total: 0, page, pageSize, totalPages: 0 })
     }
     console.error("[public-funds/list]", msg)

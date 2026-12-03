@@ -20673,12 +20673,11 @@ function InvestmentFofOverviewView() {
       return
     }
     const rows = selected.size > 0 ? data.filter((r) => selected.has(r.id)) : data
-    const headers = ["产品名称", "备案编码", "首次入表日期", "最新变动日期", "最新净值日期", "最新单位净值", "最新涨跌幅", "市值", "近一周收益", "近一月收益", "近三月收益", "近六月收益", "近一年收益", "近一年夏普比率", "近一年卡玛比率"]
+    const headers = ["产品名称", "备案编码", "首次入表日期", "最新净值日期", "最新单位净值", "最新涨跌幅", "市值", "近一周收益", "近一月收益", "近三月收益", "近六月收益", "近一年收益", "近一年夏普比率", "近一年卡玛比率"]
     const csvRows = [
       headers.join(","),
       ...rows.map((r) => [
         escape(r.short_name || r.product_name), escape(r.beian_hao), escape(r.first_entry_date),
-        escape(r.latest_change_date?.slice(0, 10)),
         escape(r.latest_nav_date), escape(r.latest_nav), escape(r.latest_price_change), escape(r.market_value),
         escape(r.ret_1w), escape(r.ret_1m), escape(r.ret_3m), escape(r.ret_6m),
         escape(r.ret_1y), escape(r.sharpe_1y), escape(r.calmar_1y),
@@ -20693,8 +20692,8 @@ function InvestmentFofOverviewView() {
   }
 
   const fofMvTotalSplit = fieldConfigSplitAround(fofFieldConfigSelected, "市值")
-  const colSpan = 5 + fofFieldConfigSelected.length + 7 + fofAddedCols.length + 3
-  const fofScrollMinW = 2120
+  const colSpan = 4 + fofFieldConfigSelected.length + 7 + fofAddedCols.length + 3
+  const fofScrollMinW = 2010
     + fofFieldConfigSelected.reduce((sum, label) => sum + productFieldColWidthPx(label), 0)
     + fofAddedCols.length * 96
   const detailColSpan = 18 + fofAddedCols.length
@@ -21185,13 +21184,6 @@ function InvestmentFofOverviewView() {
               <th className={`${fofScrollHeadSort} min-w-[110px]`} onClick={() => handleSort("first_entry_date")}>
                 首次入表日期<FofOverviewSortIcon col="first_entry_date" />
               </th>
-              <th
-                className={`${fofScrollHeadSort} min-w-[110px]`}
-                title="净值、要素表、策略等最近一次更新的日期"
-                onClick={() => handleSort("latest_change_date")}
-              >
-                最新变动日期<FofOverviewSortIcon col="latest_change_date" />
-              </th>
               {fofFieldConfigSelected.map(renderInvFofFieldHeader)}
               <th className={`${fofScrollHeadSort} text-right min-w-[88px]`} onClick={() => handleSort("ret_1w")}>
                 <div>近一周收益<FofOverviewSortIcon col="ret_1w" /></div>
@@ -21288,13 +21280,6 @@ function InvestmentFofOverviewView() {
                         })()}
                       </td>
                       <td className={`${scrollCell} tabular-nums`}>{row.first_entry_date ?? "—"}</td>
-                      <td className={`${scrollCell} tabular-nums`}>
-                        <LatestChangeDateCell
-                          date={row.latest_change_date}
-                          label={row.latest_change_label}
-                          emptyFallback={row.first_entry_date}
-                        />
-                      </td>
                       {fofFieldConfigSelected.map((label) => renderInvFofFieldCell(label, row, scrollCell))}
                       <td className={`${scrollCell} text-right tabular-nums`}>
                         <TrackPctCell value={row.ret_1w ?? null} />
@@ -21394,7 +21379,6 @@ function InvestmentFofOverviewView() {
                   >
                     合计
                   </td>
-                  <td className="border-b px-3 py-2 bg-muted" />
                   <td className="border-b px-3 py-2 bg-muted" />
                   {fofMvTotalSplit.before > 0 && <td className="border-b px-3 py-2 bg-muted" colSpan={fofMvTotalSplit.before} />}
                   {fofMvTotalSplit.hasTotal && (

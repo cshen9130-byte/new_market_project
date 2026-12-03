@@ -18,6 +18,7 @@ import { type OtherHoldingRow } from "./OtherHoldingsPanel"
 import { AssetHoldingsTable } from "./AssetHoldingsTable"
 import type { ValuationHoldingDetailRow, StockRiskExposure } from "./EquityValuationPanel"
 import type { AllocationTrendSeries } from "./AllocationTrendPanel"
+import type { ProductScaleTrendData } from "./ProductScaleTrendPanel"
 import type { SectorWeightTrendData } from "./SectorWeightTrendPanel"
 import type { LongShortMvTrendData } from "./LongShortMvTrendPanel"
 import type { ContractMvShareTrendData } from "./ContractMvShareTrendPanel"
@@ -107,6 +108,10 @@ const TermAnalysisPanel = dynamic(
 )
 const AllocationTrendPanel = dynamic(
   () => import("./AllocationTrendPanel").then((m) => m.AllocationTrendPanel),
+  { ssr: false },
+)
+const ProductScaleTrendPanel = dynamic(
+  () => import("./ProductScaleTrendPanel").then((m) => m.ProductScaleTrendPanel),
   { ssr: false },
 )
 const SectorWeightTrendPanel = dynamic(
@@ -206,6 +211,7 @@ type AllocationTrendData = {
   contract_mv_trend?: ContractMvShareTrendData
   contract_equity_trend?: ContractEquityTrendData
   fof_trend?: FofTrendAnalysisData | null
+  scale_trend?: ProductScaleTrendData
 }
 
 const VALUATION_TABS = [
@@ -1335,6 +1341,13 @@ export default function FundValuationAnalysisPage() {
               基金持仓分析所显示的占比均为市值占资产净值。
             </p>
           )}
+          <ProductScaleTrendPanel
+            data={trendData?.scale_trend ?? null}
+            displayName={displayName}
+            fromDate={filterFrom}
+            toDate={filterTo}
+            loading={trendLoading}
+          />
           <AllocationTrendPanel
             dates={trendData?.dates ?? []}
             series={trendData?.series ?? []}

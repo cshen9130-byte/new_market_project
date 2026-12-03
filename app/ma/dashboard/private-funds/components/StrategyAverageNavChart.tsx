@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import * as echarts from "echarts"
 import ReactECharts from "echarts-for-react"
 import { ChevronDown, Settings } from "lucide-react"
 import {
@@ -18,8 +19,11 @@ import {
 } from "@/lib/ma/strategy-average-nav"
 import { PrivateFundBenchmarkMenuItems } from "@/components/ma/private-fund-benchmark-menu-items"
 import type { StrategyNavOverlay } from "@/lib/server/strategy-environment-compare"
+import { OPTIMAL_LOOKBACK_DAYS, optimalStrategyAllocation } from "@/lib/ma/strategy-nav-optimal"
 
 const COMMON_BENCHMARKS_SETTINGS_HREF = "/ma/dashboard/settings?tab=common-benchmarks"
+const NAV_CHART_GROUP = "strategy-average-nav"
+const OPTIMAL_NAME = "最优配置"
 
 const LINE_COLORS = [
   "#2563eb",
@@ -125,6 +129,11 @@ function chipClass(active: boolean, disabled = false): string {
   ].join(" ")
 }
 
+function joinNavCharts(chart: { group?: string }) {
+  chart.group = NAV_CHART_GROUP
+  echarts.connect(NAV_CHART_GROUP)
+}
+
 function useDark(): boolean {
   const [dark, setDark] = useState(false)
   useEffect(() => {
@@ -149,6 +158,7 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
   const [benchSeries, setBenchSeries] = useState<{ label: string; points: Array<{ date: string; value: number }> } | null>(null)
   const [grouping, setGrouping] = useState<StrategyNavGrouping>("current")
   const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const [showOptimal, setShowOptimal] = useState(false)
   const datesRef = useRef<string[]>([])
 
   useEffect(() => {
@@ -205,6 +215,13 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
     return () => ctrl.abort()
   }, [benchKey, payload])
 
+  const optimal = useMemo(() => {
+    if (!showOptimal || !payload) return null
+    const visible = payload.series.filter((item) => !hidden.has(item.key))
+    if (!visible.length) return null
+    return optimalStrategyAllocation(visible.map((item) => item.values))
+  }, [showOptimal, payload, hidden])
+
   const legendItems = useMemo(
     () =>
       (payload?.series ?? []).map((item, index) => ({
@@ -256,6 +273,21 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
         z: 3,
         lineStyle: { width: 1.6, color: benchColor, type: "dashed" },
         itemStyle: { color: benchColor },
+      })
+    }
+    if (optimal) {
+      const anchor = alignStart ? firstFinite(optimal.values, i0, i1) : -1
+      const data = anchor >= 0 ? rebase(optimal.values, anchor) : optimal.values
+      const color = dark ? "#fafafa" : "#18181b"
+      series.push({
+        name: OPTIMAL_NAME,
+        type: "line",
+        showSymbol: false,
+        connectNulls: false,
+        data,
+        z: 6,
+        lineStyle: { width: 2.6, color, type: "solid" },
+        itemStyle: { color },
       })
     }
     return {
@@ -334,7 +366,104 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
       },
       series,
     }
-  }, [payload, dark, alignStart, windowRange, activeKey, benchSeries, hidden])
+  }, [payload, dark, alignStart, windowRange, activeKey, benchSeries, hidden, optimal])
+
+  const weightOption = useMemo(() => {
+    if (!showOptimal || !payload || !optimal) return null
+    if (!optimal.weights.some((row) => row && row.some((value) => value > 0))) return null
+    const axis = dark ? "#a1a1aa" : "#71717a"
+    const split = dark ? "#3f3f46" : "#e4e4e7"
+    const dates = payload.dates
+    const zoom = windowRange ?? latestZoom(dates)
+    const visible = payload.series.flatMap((item, index) => (hidden.has(item.key) ? [] : [{ item, index }]))
+    const percents = optimal.weights.map((row) => {
+      if (!row) return null
+      const pct = row.map((value) => Math.round(value * 1000) / 10)
+      let sum = 0
+      let maxAt = 0
+      for (let i = 0; i < pct.length; i++) {
+        sum += pct[i]
+        if (pct[i] > pct[maxAt]) maxAt = i
+      }
+      const drift = Math.round((100 - sum) * 10) / 10
+      if (pct.length > 0 && drift !== 0) pct[maxAt] = Math.round((pct[maxAt] + drift) * 10) / 10
+      return pct
+    })
+    const series = visible.map((entry, visibleIndex) => {
+      const color = LINE_COLORS[entry.index % LINE_COLORS.length]
+      return {
+        name: `${entry.item.name}（${entry.item.count}）`,
+        type: "line" as const,
+        stack: "weight",
+        showSymbol: false,
+        connectNulls: false,
+        data: percents.map((row) => (row ? row[visibleIndex] : null)),
+        lineStyle: { width: 0, color },
+        itemStyle: { color },
+        areaStyle: { color, opacity: 0.92 },
+        emphasis: { focus: "series" as const },
+      }
+    })
+    return {
+      animation: false,
+      grid: { left: 48, right: 24, top: 12, bottom: 28 },
+      dataZoom: [
+        {
+          type: "inside",
+          xAxisIndex: 0,
+          filterMode: "filter",
+          zoomOnMouseWheel: true,
+          moveOnMouseMove: true,
+          moveOnMouseWheel: false,
+          startValue: zoom.start,
+          endValue: zoom.end,
+        },
+      ],
+      legend: { show: false },
+      tooltip: {
+        trigger: "axis",
+        order: "valueDesc",
+        backgroundColor: dark ? "#18181b" : "#fff",
+        borderColor: split,
+        textStyle: { color: dark ? "#e4e4e7" : "#27272a", fontSize: 12 },
+        formatter(params: unknown) {
+          const rows = (Array.isArray(params) ? params : [params]) as Array<{
+            marker?: string
+            seriesName?: string
+            data?: number | null
+            axisValue?: string
+          }>
+          const ranked = [...rows].sort((a, b) => {
+            const av = a.data == null || Number.isNaN(Number(a.data)) ? -Infinity : Number(a.data)
+            const bv = b.data == null || Number.isNaN(Number(b.data)) ? -Infinity : Number(b.data)
+            return bv - av
+          })
+          const lines = [ranked[0]?.axisValue ?? rows[0]?.axisValue ?? ""]
+          for (const row of ranked) {
+            const missing = row.data == null || Number.isNaN(Number(row.data))
+            lines.push(`${row.marker ?? ""}${row.seriesName ?? ""} ${missing ? "—" : `${Number(row.data).toFixed(1)}%`}`)
+          }
+          return lines.join("<br/>")
+        },
+      },
+      xAxis: {
+        type: "category",
+        data: dates,
+        axisLabel: { color: axis, fontSize: 11 },
+        axisLine: { lineStyle: { color: split } },
+      },
+      yAxis: {
+        type: "value",
+        name: "权重",
+        min: 0,
+        max: 100,
+        nameTextStyle: { color: axis, fontSize: 11 },
+        axisLabel: { color: axis, fontSize: 11, formatter: (value: number) => `${value}%` },
+        splitLine: { lineStyle: { color: split } },
+      },
+      series,
+    }
+  }, [showOptimal, payload, optimal, dark, windowRange, hidden])
 
   const onDataZoom = useCallback((
     event: {
@@ -382,7 +511,8 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
           <p className="mt-1 text-xs leading-5 text-zinc-500">
             打开时显示最近 6 个月。点下面的月份看今年那一个月，拖动下方滚动条可以看更早的交易日。{payload?.note ?? ""}
             {payload?.grouping === "current" ? "当前选中的策略线条更粗。" : ""}
-            {alignStart ? "起点对齐打开时，滚动条左端那天每条线，包括选中的业绩基准，都从 100 起。" : ""}
+            {alignStart ? `起点对齐打开时，滚动条左端那天每条线，包括选中的业绩基准${showOptimal ? "和最优配置" : ""}，都从 100 起。` : ""}
+            {showOptimal ? `粗线是最优配置：每天按前 ${OPTIMAL_LOOKBACK_DAYS} 个交易日的最大夏普权重持有图例里仍显示的策略，权重不含当天涨跌。` : ""}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -419,6 +549,15 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
+          <button
+            type="button"
+            aria-pressed={showOptimal}
+            title={`按前 ${OPTIMAL_LOOKBACK_DAYS} 个交易日的最大夏普权重，每天重新配置仍显示的策略`}
+            onClick={() => setShowOptimal((value) => !value)}
+            className={chipClass(showOptimal)}
+          >
+            最优配置
+          </button>
           <label title="滚动条左端那天，每条线都从 100 起" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-zinc-600 dark:text-zinc-300">
             <input
               type="checkbox"
@@ -499,12 +638,18 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
               </button>
             )
           })}
+          {showOptimal && (
+            <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-zinc-700 dark:text-zinc-200">
+              <span className="h-0.5 w-4 shrink-0 rounded-full bg-zinc-900 dark:bg-zinc-100" />
+              最优配置
+            </span>
+          )}
         </div>
       )}
       <div className="relative mt-3">
         {error && <p className="text-sm text-red-600">{error}</p>}
         {!error && option && (
-          <ReactECharts option={option} style={{ height: 380 }} notMerge lazyUpdate={false} onEvents={{ datazoom: onDataZoom }} />
+          <ReactECharts option={option} style={{ height: 380 }} notMerge lazyUpdate={false} onEvents={{ datazoom: onDataZoom }} onChartReady={joinNavCharts} />
         )}
         {!error && option && legendItems.length > 0 && hidden.size === legendItems.length && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-zinc-400">
@@ -513,6 +658,19 @@ export function StrategyAverageNavChart({ activeKey }: { activeKey: string }) {
         )}
         {loading && !payload && <div className="h-80 animate-pulse rounded bg-zinc-50 dark:bg-zinc-900" />}
       </div>
+      {showOptimal && (
+        <div className="mt-4 border-t border-zinc-100 pt-4 dark:border-zinc-800">
+          <h3 className="text-sm font-medium text-zinc-900 dark:text-zinc-100">每日最优权重</h3>
+          <p className="mt-1 text-xs leading-5 text-zinc-500">
+            每一天的色块是各策略在最优配置里的权重，加总为 100%。上面的滚动条和这里同步。
+          </p>
+          {weightOption ? (
+            <ReactECharts option={weightOption} style={{ height: 220 }} notMerge lazyUpdate={false} onEvents={{ datazoom: onDataZoom }} onChartReady={joinNavCharts} />
+          ) : (
+            <p className="mt-3 text-sm text-zinc-400">这段样本还不够 {OPTIMAL_LOOKBACK_DAYS} 个交易日，暂时算不出权重。</p>
+          )}
+        </div>
+      )}
     </section>
   )
 }

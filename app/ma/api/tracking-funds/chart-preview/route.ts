@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { loadFundNavSeries, resolveFundNames } from "@/lib/server/fund-nav-series"
+import { loadPublicEnhancedChartLevels } from "@/lib/server/public-enhanced-index-fund"
 import { query } from "@/lib/db"
 import {
   downsampleChartPoints,
@@ -46,6 +47,16 @@ export async function GET(req: Request) {
 
   const mem = getChartPreviewMemoryCache(cacheKey)
   if (mem) return NextResponse.json(mem)
+
+  const publicLevels = await loadPublicEnhancedChartLevels(beian_hao, opts)
+  if (publicLevels.length >= 2) {
+    const fund = downsampleChartPoints(rowsToModeSeries(publicLevels, mode), lite ? 96 : publicLevels.length)
+    const needBench = mode === "return"
+    const bench = needBench ? await loadBenchSeries(opts, useRange, from, to, days) : []
+    const body = { fund, bench, name: product_name || beian_hao, lite }
+    rememberChartPreviewMemoryCache(cacheKey, body)
+    return NextResponse.json(body)
+  }
 
   // Hover / lite: prefer detail NAV cache, then by-code SQL (tens of ms).
   // Fall back to the full merge only when those yield too few points.

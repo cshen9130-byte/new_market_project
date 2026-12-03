@@ -504,5 +504,8 @@ export async function searchTrackingFunds(q: string, limit = 20): Promise<FundPi
     .slice(0, limit)
     .map((entry) => entry.row)
 
-  return withCurrentProductNames(await enrichStrategyOne(rows))
+  const named = await withCurrentProductNames(await enrichStrategyOne(rows))
+  const { mergePublicEnhancedPickerRows, searchPublicEnhancedPickerRows } = await import("@/lib/server/public-enhanced-index-fund")
+  const publicRows = await searchPublicEnhancedPickerRows(trimmed, Math.min(8, limit))
+  return mergePublicEnhancedPickerRows(named, publicRows, limit)
 }

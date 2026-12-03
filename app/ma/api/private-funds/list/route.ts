@@ -19,6 +19,11 @@ import {
   parsePrivateFundWorkingStateParam,
 } from "@/lib/ma/private-fund-type-filter"
 import { sqlIsPrivateFund } from "@/lib/ma/private-fund-class"
+import {
+  fillPublicEnhancedListMetrics,
+  isPublicEnhancedChoiceCode,
+  searchListSourceWithPublicFunds,
+} from "@/lib/server/public-enhanced-index-fund"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -583,6 +588,12 @@ export async function GET(req: Request) {
     filterParams.push(rangeMax)
     where.push(`${metricCol}::numeric < $${filterParams.length}`)
   }
+  // Keyword search also matches the 公募指增 universe used by 周度回顾.
+  // A 基金类型 filter is private-product taxonomy, so those searches stay private.
+  let keywordListSource = keyword && fundTypes.length === 0
+    ? searchListSourceWithPublicFunds(SEARCH_LIST_SOURCE)
+    : SEARCH_LIST_SOURCE
+
   if (rankPct !== null) {
     const isAscMetric = metricTab.startsWith("最大回撤") || metricTab.startsWith("年化波动率")
     const rankOrder = isAscMetric ? "ASC NULLS LAST" : "DESC NULLS LAST"
@@ -591,13 +602,13 @@ export async function GET(req: Request) {
     where.push(`i.beian_hao IN (
       SELECT beian_hao FROM (
         SELECT beian_hao, PERCENT_RANK() OVER (ORDER BY ${bareCol} ${rankOrder}) AS prank
-        FROM ${keyword ? SEARCH_LIST_SOURCE : AMAC_LIST_SOURCE}
+        FROM ${keyword ? keywordListSource : AMAC_LIST_SOURCE}
       ) _r WHERE _r.prank < $${filterParams.length}
     )`)
   }
 
   const whereClause = where.length ? `WHERE ${where.join(" AND ")}` : ""
-  const listSource = `${keyword ? SEARCH_LIST_SOURCE : AMAC_LIST_SOURCE}${teamJoin}`
+  let listSource = `${keyword ? keywordListSource : AMAC_LIST_SOURCE}${teamJoin}`
 
   async function fetchList(storedNav: boolean) {
     const listParams = [...filterParams]
@@ -728,11 +739,26 @@ export async function GET(req: Request) {
       payload = await fetchList(true)
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : String(e)
-      if (!/latest_nav/i.test(message)) throw e
-      payload = await fetchList(false)
+      const missingPublic = /public_enhanced_index_share/.test(message) && /does not exist/.test(message)
+      if (missingPublic && keywordListSource !== SEARCH_LIST_SOURCE) {
+        keywordListSource = SEARCH_LIST_SOURCE
+        listSource = `${keyword ? keywordListSource : AMAC_LIST_SOURCE}${teamJoin}`
+        payload = await fetchList(true)
+      } else if (!/latest_nav/i.test(message)) {
+        throw e
+      } else {
+        payload = await fetchList(false)
+      }
     }
-    payload.data = await enrichPrivateFundListMetrics(payload.data, cutoffDate)
-    payload.data = await inheritShareClassParentFields(payload.data)
+    const publicRows = payload.data.filter((row) => isPublicEnhancedChoiceCode(row.beian_hao))
+    const privateRows = payload.data.filter((row) => !isPublicEnhancedChoiceCode(row.beian_hao))
+    let enrichedPrivate = await enrichPrivateFundListMetrics(privateRows, cutoffDate)
+    enrichedPrivate = await inheritShareClassParentFields(enrichedPrivate)
+    const enrichedPublic = await fillPublicEnhancedListMetrics(publicRows, cutoffDate)
+    const byCode = new Map(
+      [...enrichedPrivate, ...enrichedPublic].map((row) => [row.beian_hao, row]),
+    )
+    payload.data = payload.data.map((row) => byCode.get(row.beian_hao) ?? row)
     const canonicalMap = await mapCanonicalManagerNames(payload.data.map((row) => row.manager))
     payload.data = applyCanonicalManagerNames(payload.data, canonicalMap)
     const registrationMap = await mapManagerRegistrationNos(payload.data.map((row) => row.manager))

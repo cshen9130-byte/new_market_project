@@ -424,7 +424,7 @@ export function PortfolioFundPickerDialog({
       }
 
       const params = new URLSearchParams({
-        page: "1",
+        page: String(page),
         keyword: keyword.trim(),
         cutoff: cutoffDate,
         sort: mapSortToApi(sortKey),

@@ -1123,6 +1123,23 @@ function resolveHoldingValuationCode(h: HoldingRow): string | null {
   ) ?? extractListedFundCodeFromName(name)
 }
 
+/** 1102 equity leaves are not private-fund products. Fuzzy name joins on them time out. */
+function isExchangeStockSubject(h: HoldingRow): boolean {
+  const code = String(h.subject_code ?? h.original_subject_code ?? "").replace(/[\s.]/g, "")
+  if (!code.startsWith("1102")) return false
+  return !/ETF|基金|私募/u.test(String(h.subject_name ?? ""))
+}
+
+/** 6-digit ticker stored on a masked 1102 leaf after price/limit matching. */
+function inferredAshareTicker(h: HoldingRow): string | null {
+  const extra = h.extra
+  if (!extra || typeof extra !== "object") return null
+  const inferred = (extra as { inferred_holding?: { ts_code?: unknown } }).inferred_holding
+  const ts = String(inferred?.ts_code ?? "").trim().toUpperCase()
+  const code = ts.replace(/\.(SH|SZ|BJ)$/i, "")
+  return /^\d{6}$/.test(code) ? code : null
+}
+
 function fundHoldingIdentityKey(h: HoldingRow): string | null {
   const code = resolveHoldingValuationCode(h)
     ?? String(h.symbol ?? "").trim().toUpperCase()
@@ -1909,7 +1926,7 @@ async function buildFundHoldings(
       const qty = parseNum(h.quantity)
       const derivedNav = deriveNavFromShares(h.quantity, signedMv)
       const virtualUnitNav = parsePlausibleNav(h.price) ?? derivedNav
-      const valuationCode = resolveHoldingValuationCode(h)
+      const valuationCode = resolveHoldingValuationCode(h) ?? inferredAshareTicker(h)
       const signedCost = parseNum(h.signed_cost) || parseNum(h.cost)
       const price = parseNum(h.price) || null
       return {
@@ -1929,6 +1946,7 @@ async function buildFundHoldings(
         beianHao: resolveFofValuationCodeAlias(valuationCode) ?? valuationCode,
         rowKind: h.row_kind ?? "other",
         extra: h.extra ?? {},
+        skipFundNameLookup: isExchangeStockSubject(h),
       }
     })
     .filter((r) => r.fundName)
@@ -1942,7 +1960,7 @@ async function buildFundHoldings(
   const missingNames = [
     ...new Set(
       fundRows
-        .filter((row) => !row.valuationCode)
+        .filter((row) => !row.valuationCode && !row.skipFundNameLookup)
         .map((row) => row.fundName)
         .filter(Boolean),
     ),
@@ -1990,7 +2008,7 @@ async function buildFundHoldings(
       fundRows
         .filter((row) => {
           const key = row.valuationCode ?? row.beianHao
-          if (key) return false
+          if (key || row.skipFundNameLookup) return false
           return Boolean(row.fundName)
         })
         .map((row) => row.fundName),
@@ -2001,7 +2019,7 @@ async function buildFundHoldings(
       fundRows
         .filter((row) => {
           const key = row.valuationCode ?? row.beianHao
-          if (key) return false
+          if (key || row.skipFundNameLookup) return false
           return Boolean(row.fundName)
         })
         .map((row) => row.fundName),
@@ -2762,12 +2780,21 @@ export type SectorWeightTrendResult = {
   point_count: number
 }
 
+export type ProductScaleTrendResult = {
+  dates: string[]
+  /** 估值表基金资产净值（产品总规模），单位元。不是持仓市值。 */
+  values: number[]
+  has_data: boolean
+  point_count: number
+}
+
 export type ValuationTrendAnalysisResult = AllocationTrendResult & {
   sector_trend: SectorWeightTrendResult
   long_short_trend: LongShortMvTrendResult
   contract_mv_trend: ContractMvShareTrendResult
   contract_equity_trend: ContractEquityTrendResult
   fof_trend: FofTrendAnalysisResult | null
+  scale_trend: ProductScaleTrendResult
 }
 
 export type ContractMvShareSeries = {
@@ -3712,6 +3739,67 @@ function buildAllocationTrendFromSnapshots(
   }
 }
 
+const EMPTY_PRODUCT_SCALE_TREND: ProductScaleTrendResult = {
+  dates: [],
+  values: [],
+  has_data: false,
+  point_count: 0,
+}
+
+/**
+ * Product-level 总规模 from this fund's own 估值表 (基金资产净值).
+ * Does not use a parent book's holding market value, or the sum of position 市值.
+ */
+async function loadProductScaleTrend(
+  rawBeianHao: string,
+  fromDate: string,
+  toDate: string,
+): Promise<ProductScaleTrendResult> {
+  const from = fromDate.slice(0, 10)
+  const to = toDate.slice(0, 10)
+  if (!from || !to || from > to) return EMPTY_PRODUCT_SCALE_TREND
+
+  const { product_name, candidateCodes } = await resolveFundValuationCandidateCodes(rawBeianHao)
+  await ensureEmailValuationTable()
+  const { clause, params } = buildFundValuationRecordWhere(candidateCodes, product_name)
+  params.push(from, to)
+  const fromIdx = params.length - 1
+  const toIdx = params.length
+
+  const rows = await query<{ valuation_date: string; net_asset_value: string | null }>(
+    `SELECT DISTINCT ON (valuation_date)
+       valuation_date::text AS valuation_date,
+       net_asset_value::text AS net_asset_value
+     FROM ops_email_valuation_records
+     WHERE ${clause}
+       AND valuation_date >= $${fromIdx}::date
+       AND valuation_date <= $${toIdx}::date
+       AND net_asset_value > 1000
+     ORDER BY valuation_date ASC, id DESC`,
+    params,
+  )
+
+  const dates: string[] = []
+  const values: number[] = []
+  for (const row of rows) {
+    const value = parseNum(row.net_asset_value)
+    if (!(value > 1000)) continue
+    dates.push(row.valuation_date.slice(0, 10))
+    values.push(value)
+  }
+
+  return {
+    dates,
+    values,
+    has_data: dates.length > 0,
+    point_count: dates.length,
+  }
+}
+
+function trendHasScale(data: ValuationTrendAnalysisResult): boolean {
+  return Array.isArray(data.scale_trend?.dates) && Array.isArray(data.scale_trend?.values)
+}
+
 export async function getFundValuationTrendAnalysis(
   rawBeianHao: string,
   fromDate: string,
@@ -3725,11 +3813,18 @@ export async function getFundValuationTrendAnalysis(
       "trend",
       { fromDate, toDate },
     )
-    if (cached) return cached
+    if (cached) {
+      if (trendHasScale(cached)) return cached
+      const scale_trend = await loadProductScaleTrend(rawBeianHao, fromDate, toDate)
+      return { ...cached, scale_trend }
+    }
   }
 
   const snapshots = await loadFundValuationTrendSnapshots(rawBeianHao, fromDate, toDate)
-  const fof_trend = await buildFofTrendAnalysis(snapshots)
+  const [fof_trend, scale_trend] = await Promise.all([
+    buildFofTrendAnalysis(snapshots),
+    loadProductScaleTrend(rawBeianHao, fromDate, toDate),
+  ])
   return {
     ...buildAllocationTrendFromSnapshots(snapshots, mode),
     sector_trend: buildSectorWeightTrend(snapshots),
@@ -3737,6 +3832,7 @@ export async function getFundValuationTrendAnalysis(
     contract_mv_trend: buildContractMvShareTrend(snapshots),
     contract_equity_trend: buildContractEquityTrend(snapshots),
     fof_trend,
+    scale_trend,
   }
 }
 

@@ -3,10 +3,12 @@ import { shareClassFromProductName } from "@/lib/server/share-class-product"
 import {
   DABAN_THEME_START,
   THEME_TIER_RULE,
+  buildDabanFundLines,
   buildDabanWeeklyIndex,
   classifyThemeTiers,
   selectMajorThemes,
   type ClassifiedTheme,
+  type DabanFundLine,
   type NavPoint,
   type WeeklyIndexPoint,
 } from "@/lib/ma/daban-hot-themes"
@@ -17,6 +19,7 @@ export type DabanHotThemesPayload = {
   fundCount: number
   asOf: string | null
   line: WeeklyIndexPoint[]
+  funds: DabanFundLine[]
   themes: ClassifiedTheme[]
   themeNote: string | null
 }
@@ -49,7 +52,7 @@ export async function loadDabanHotThemes(): Promise<DabanHotThemesPayload> {
        (SELECT max(trade_date)::text FROM derived_concept_index_daily) AS concept_max,
        (SELECT count(*)::int FROM derived_concept_index_daily) AS concept_rows`,
   ).catch(() => [{ nav_max: null, concept_max: null, concept_rows: 0 }])
-  const key = `${THEME_TIER_RULE}|${stamp[0]?.nav_max ?? ""}|${stamp[0]?.concept_max ?? ""}|${stamp[0]?.concept_rows ?? 0}`
+  const key = `fund-lines|${THEME_TIER_RULE}|${stamp[0]?.nav_max ?? ""}|${stamp[0]?.concept_max ?? ""}|${stamp[0]?.concept_rows ?? 0}`
   const slot = cacheSlot()
   if (slot.entry && slot.entry.key === key && Date.now() - slot.entry.at < CACHE_MS) return slot.entry.payload
 
@@ -78,15 +81,21 @@ async function computeDabanHotThemes(conceptRows: number): Promise<DabanHotTheme
     tradingDays.push(date)
     indexClose.set(date, close)
   }
-  const series = funds.flatMap((fund) => {
+  const named = funds.flatMap((fund) => {
     const points = navs.get(fund.beian)
-    return points?.length ? [points] : []
+    return points?.length ? [{ name: fund.name.trim() || fund.beian, id: fund.beian, points }] : []
   })
+  const series = named.map((fund) => fund.points)
   const line = buildDabanWeeklyIndex({
     start: DABAN_THEME_START,
     tradingDays,
     indexClose,
     funds: series,
+  })
+  const fundLines = buildDabanFundLines({
+    start: DABAN_THEME_START,
+    tradingDays,
+    funds: named,
   })
   const themes = conceptRows > 0 ? await loadThemes() : { themes: [], names: 0 }
   const end = line[line.length - 1]?.date ?? DABAN_THEME_START
@@ -101,6 +110,7 @@ async function computeDabanHotThemes(conceptRows: number): Promise<DabanHotTheme
     fundCount: series.length,
     asOf: end,
     line,
+    funds: fundLines,
     themes: themes.themes,
     themeNote,
   }

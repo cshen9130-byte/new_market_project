@@ -2,8 +2,6 @@ import { randomUUID } from "crypto"
 import { spawn, spawnSync } from "child_process"
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "fs"
 import path from "path"
-import * as XLSX from "xlsx"
-
 import { closeImapFlow, createSafeImapFlow } from "@/lib/server/imap-flow-safe"
 import {
   addFilesToBook,
@@ -34,6 +32,23 @@ import {
   resolveCfmmcAccountStatus,
   type CfmmcAccountStatus,
 } from "@/lib/server/cfmmc-account-status"
+
+/** Progress lines go to the job log. The account row only keeps a short reason. */
+function fetchFailureMessage(raw: string): string {
+  const text = raw.trim()
+  if (!text) return "获取失败"
+  const saved = (text.match(/ saved /g) ?? []).length
+  const interrupted = /KeyboardInterrupt|获取超时/.test(text)
+  const progress = /Launching chromium|captcha OCR|Login succeeded/.test(text)
+  const hard = /密码|验证码识别失败|登录已失效|RuntimeError|Traceback/.test(text)
+  if (interrupted || (progress && !hard)) {
+    return saved > 0
+      ? `获取被中断，已保存 ${saved} 个文件。再点一次会从已有文件接着下。`
+      : "获取被中断，请再点一次立即获取"
+  }
+  const lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  return (lines[lines.length - 1] || text).slice(0, 240)
+}
 
 function runPythonLogged(
   python: string,
@@ -68,7 +83,7 @@ function runPythonLogged(
     child.on("error", (err) => finish(() => reject(err)))
     child.on("close", (code) => {
       if (code === 0 || stdout.trim()) finish(() => resolve({ stdout, stderr }))
-      else finish(() => reject(new Error(stderr.trim().slice(0, 800) || `exit ${code}`)))
+      else finish(() => reject(new Error(fetchFailureMessage(stderr) || `exit ${code}`)))
     })
   })
 }
@@ -585,79 +600,6 @@ function latestCfmmcFileDate(userId: string): string | null {
   return latest
 }
 
-function normalizeYmd(raw: string): string | null {
-  const m = raw.replace(/\//g, "-").split(" ")[0].match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
-  if (!m) return null
-  return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`
-}
-
-function readInnerTradeDate(filePath: string): string | null {
-  try {
-    const buf = readFileSync(filePath)
-    const utf16 = buf.toString("utf16le")
-    const idx = utf16.indexOf("交易日期")
-    if (idx >= 0) {
-      const nearby = normalizeYmd(utf16.slice(idx, idx + 48))
-      if (nearby) return nearby
-    }
-  } catch {
-    // fall through to xlsx
-  }
-  try {
-    const wb = XLSX.readFile(filePath, { cellDates: true })
-    const ws = wb.Sheets[wb.SheetNames[0] ?? ""]
-    if (!ws?.["!ref"]) return null
-    const range = XLSX.utils.decode_range(ws["!ref"])
-    for (let r = 0; r <= Math.min(range.e.r, 20); r++) {
-      for (let c = 0; c <= Math.min(range.e.c, 11); c++) {
-        const label = String(ws[XLSX.utils.encode_cell({ r, c })]?.v ?? "").trim()
-        if (!label.includes("交易日期")) continue
-        for (let dc = c + 1; dc <= Math.min(range.e.c, c + 3); dc++) {
-          const cell = ws[XLSX.utils.encode_cell({ r, dc })]
-          if (cell?.v == null || cell.v === "") continue
-          if (cell.v instanceof Date) {
-            const d = cell.v
-            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
-          }
-          const got = normalizeYmd(String(cell.v))
-          if (got) return got
-        }
-      }
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
-/** Drop official fetch files whose inner 交易日期 does not match the filename. */
-function purgeMismatchedCfmmcFetchFiles(folder: string): number {
-  let removed = 0
-  for (const account of readCfmmcConfig().accounts) {
-    const uid = account.userId.trim()
-    if (!uid) continue
-    for (const rel of listSpreadsheetRelPaths(folder)) {
-      const want = officialFetchDate(rel, uid)
-      if (!want) continue
-      const resolved = safeResolveRel(folder, rel)
-      if (!resolved) continue
-      const got = readInnerTradeDate(resolved)
-      if (!got || got === want) continue
-      try {
-        unlinkSync(resolved)
-        removeFileFromBooks(rel)
-        removed += 1
-      } catch {
-        // keep listing
-      }
-    }
-  }
-  if (removed > 0) {
-    appendJobLog("fetch", `已删除 ${removed} 个文件名与文件内交易日期不符的重复日报`)
-  }
-  return removed
-}
-
 function bookOwningRel(rel: string): ImportBook | undefined {
   const n = rel.replace(/\\/g, "/")
   const base = path.basename(n)
@@ -718,7 +660,6 @@ function repairCfmmcBooks() {
 
 export function listImportedFiles(): { files: ListedImportFile[]; folder: string; books: ImportBook[] } {
   const folder = accountRiskImportDir()
-  purgeMismatchedCfmmcFetchFiles(folder)
   ensureUngroupedBook(folder)
   pruneMissingBookFiles(folder)
   repairCfmmcBooks()
@@ -1118,12 +1059,13 @@ export async function fetchCfmmcAccount(
         // fall through to generic error
       }
     }
-    const message =
+    const message = fetchFailureMessage(
       (typeof err.stderr === "string" && err.stderr.trim())
-        ? err.stderr.trim().slice(0, 800)
+        ? err.stderr
         : e instanceof Error
           ? e.message
-          : String(e)
+          : String(e),
+    )
     appendJobLog("fetch", `失败: ${message}`)
     return finish(applyResult({ ok: false, error: message }))
   }

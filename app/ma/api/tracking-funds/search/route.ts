@@ -12,6 +12,7 @@ export async function GET(req: Request) {
   }
 
   try {
+    // Includes 公募指增 share classes from the weekly-review universe.
     const rows = await searchTrackingFunds(q, 20)
     return NextResponse.json(rows)
   } catch (err) {

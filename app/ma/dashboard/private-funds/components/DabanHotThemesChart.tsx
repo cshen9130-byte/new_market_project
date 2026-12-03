@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import ReactECharts from "echarts-for-react"
 import { THEME_TIER_NOTE } from "@/lib/ma/daban-hot-themes"
 import type { DabanHotThemesPayload } from "@/lib/server/daban-hot-themes"
@@ -10,6 +10,38 @@ const SECONDARY = "#f06292"
 const FAKE = "#b8860b"
 const INDEX = "#3d6f9c"
 const TIER_COLOR = { absolute: ABSOLUTE, secondary: SECONDARY, fake: FAKE } as const
+const LINE_TOP = 64
+const LINE_HEIGHT = 400
+const THEME_TOP = LINE_TOP + LINE_HEIGHT + 24
+const CHART_BOTTOM = 104
+
+type LineMode = "average" | "funds"
+
+function modeClass(on: boolean, disabled = false): string {
+  return [
+    "rounded border px-2 py-1 text-xs transition-colors",
+    on
+      ? "border-red-400 bg-red-50 text-zinc-900 dark:border-red-700 dark:bg-red-950/40 dark:text-zinc-50"
+      : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300",
+    disabled ? "cursor-not-allowed opacity-40 hover:border-zinc-200" : "",
+  ].join(" ")
+}
+
+function fundColor(index: number): string {
+  const hue = Math.round((index * 137.508) % 360)
+  return `hsl(${hue} 52% 40%)`
+}
+
+function formatTip(params: { seriesName?: string; value?: unknown }): string {
+  const value = params.value
+  if (!Array.isArray(value)) return params.seriesName ?? ""
+  if (value.length >= 4 && typeof value[3] === "string") {
+    return `${params.seriesName ?? ""}<br/>${value[0]} 至 ${value[2]}　${value[3]}`
+  }
+  const level = value[1]
+  if (typeof level !== "number") return params.seriesName ?? ""
+  return `${params.seriesName ?? ""}<br/>${value[0]}　${level.toFixed(2)}`
+}
 
 function pct(value: number): string {
   return `${Math.round(value * 100)}%`
@@ -18,6 +50,8 @@ function pct(value: number): string {
 export function DabanHotThemesChart() {
   const [data, setData] = useState<DabanHotThemesPayload | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [mode, setMode] = useState<LineMode>("average")
+  const chartRef = useRef<ReactECharts>(null)
 
   useEffect(() => {
     const ctrl = new AbortController()
@@ -34,8 +68,16 @@ export function DabanHotThemesChart() {
     return () => ctrl.abort()
   }, [])
 
-  const option = useMemo(() => (data ? buildOption(data) : null), [data])
-  const height = 280 + Math.max(data?.themes.length ?? 0, 1) * 22 + 92
+  const option = useMemo(() => (data ? buildOption(data, mode) : null), [data, mode])
+  const height = THEME_TOP + Math.max(data?.themes.length ?? 0, 1) * 22 + 28 + CHART_BOTTOM
+
+  function resetZoom() {
+    const chart = chartRef.current?.getEchartsInstance()
+    if (!chart) return
+    chart.dispatchAction({ type: "dataZoom", dataZoomIndex: 0, start: 0, end: 100 })
+    chart.dispatchAction({ type: "dataZoom", dataZoomIndex: 1, start: 0, end: 100 })
+    chart.dispatchAction({ type: "dataZoom", dataZoomIndex: 2, start: 0, end: 100 })
+  }
 
   return (
     <section className="space-y-2">
@@ -44,9 +86,36 @@ export function DabanHotThemesChart() {
       {!data && !error && <div className="flex h-40 items-center text-sm text-zinc-500">正在计算打板等权和题材主线…</div>}
       {data && option && (
         <div className="rounded-xl border border-border/60 bg-white p-3 shadow-sm">
-          <ReactECharts option={option} style={{ height, width: "100%" }} notMerge lazyUpdate />
+          <div className="mb-2 flex items-center justify-end gap-1.5">
+            <span className="text-xs text-zinc-400">曲线</span>
+            <button type="button" aria-pressed={mode === "average"} onClick={() => setMode("average")} className={modeClass(mode === "average")}>
+              平均线
+            </button>
+            <button
+              type="button"
+              aria-pressed={mode === "funds"}
+              disabled={!data.funds?.length}
+              title={data.funds?.length ? "每只打板产品一条累计线" : "没有足够的单产品净值"}
+              onClick={() => setMode("funds")}
+              className={modeClass(mode === "funds", !data.funds?.length)}
+            >
+              全部策略
+            </button>
+            <button
+              type="button"
+              onClick={resetZoom}
+              title="滚轮缩放时间，拖动底部滑块移动窗口，按住 Shift 再滚轮缩放净值"
+              className={modeClass(false)}
+            >
+              还原
+            </button>
+          </div>
+          <ReactECharts ref={chartRef} key={mode} option={option} style={{ height, width: "100%" }} notMerge lazyUpdate />
           <p className="mt-2 text-xs leading-5 text-zinc-500">
-            {THEME_TIER_NOTE}打板是周频等权，当周连续有净值的产品不足 8 只时该周收益记 0。样本 {data.fundCount} 只。
+            {THEME_TIER_NOTE}
+            {mode === "average"
+              ? `打板是周频等权，当周连续有净值的产品不足 8 只时该周收益记 0。样本 ${data.fundCount} 只。`
+              : `每条线是一只打板产品的周频累计净值，从它第一次有净值的那周起归一为 1。缺净值的周把线断开。共 ${data.funds?.length ?? 0} 只。悬停可看产品名。中证1000仍是虚线。`}
           </p>
           {data.themes
             .filter((theme) => theme.tier === "absolute" && theme.detail)
@@ -62,7 +131,51 @@ export function DabanHotThemesChart() {
   )
 }
 
-function buildOption(data: DabanHotThemesPayload) {
+function averageLineSeries(data: DabanHotThemesPayload) {
+  return {
+    name: "打板等权累计",
+    type: "line" as const,
+    xAxisIndex: 0,
+    yAxisIndex: 0,
+    showSymbol: false,
+    z: 3,
+    data: data.line.map((point) => [point.date, Number(point.level.toFixed(4))]),
+    lineStyle: { color: ABSOLUTE, width: 2 },
+    itemStyle: { color: ABSOLUTE },
+    endLabel: {
+      show: true,
+      formatter: (params: { value: [string, number] }) => Number(params.value[1]).toFixed(2),
+      color: ABSOLUTE,
+      fontSize: 11,
+    },
+  }
+}
+
+function fundLineSeries(data: DabanHotThemesPayload) {
+  const dates = data.line.map((point) => point.date)
+  return (data.funds ?? []).flatMap((fund, index) => {
+    if (fund.levels.length !== dates.length) return []
+    const color = fundColor(index)
+    return [
+      {
+        name: fund.name,
+        type: "line" as const,
+        xAxisIndex: 0,
+        yAxisIndex: 0,
+        showSymbol: false,
+        connectNulls: false,
+        z: 2,
+        data: fund.levels.map((level, i) => [dates[i], level]),
+        lineStyle: { color, width: 1, opacity: 0.72 },
+        itemStyle: { color },
+        emphasis: { focus: "series" as const, lineStyle: { width: 2.4, opacity: 1 } },
+        blur: { lineStyle: { opacity: 0.08 } },
+      },
+    ]
+  })
+}
+
+function buildOption(data: DabanHotThemesPayload, mode: LineMode) {
   const themes = data.themes
   const names = themes.map((theme) => theme.name)
   const hasThemes = names.length > 0
@@ -89,7 +202,7 @@ function buildOption(data: DabanHotThemesPayload) {
       itemGap: 6,
     },
     legend: {
-      bottom: 28,
+      bottom: 52,
       itemWidth: 16,
       itemHeight: 8,
       textStyle: { fontSize: 11, color: "#3f3f46" },
@@ -97,18 +210,52 @@ function buildOption(data: DabanHotThemesPayload) {
         { name: "绝对主线", icon: "roundRect", itemStyle: { color: ABSOLUTE } },
         { name: "次级主线", icon: "roundRect", itemStyle: { color: SECONDARY } },
         { name: "假主线", icon: "roundRect", itemStyle: { color: FAKE } },
-        { name: "打板等权累计" },
+        ...(mode === "average" ? [{ name: "打板等权累计" }] : []),
         { name: "中证1000累计" },
       ],
     },
-    grid: [
-      { left: 118, right: 56, top: 64, height: 180 },
-      { left: 118, right: 56, top: 268, bottom: 78 },
+    dataZoom: [
+      {
+        type: "inside",
+        xAxisIndex: [0, 1],
+        filterMode: "none",
+        zoomOnMouseWheel: true,
+        moveOnMouseMove: true,
+        moveOnMouseWheel: false,
+      },
+      {
+        type: "inside",
+        yAxisIndex: 0,
+        filterMode: "none",
+        zoomOnMouseWheel: "shift",
+        moveOnMouseMove: false,
+        moveOnMouseWheel: false,
+      },
+      {
+        type: "slider",
+        xAxisIndex: [0, 1],
+        filterMode: "none",
+        height: 18,
+        bottom: 8,
+        borderColor: "#e4e4e7",
+        backgroundColor: "#f4f4f5",
+        fillerColor: "rgba(24,24,27,0.08)",
+        handleStyle: { color: "#3f3f46" },
+        textStyle: { color: "#71717a", fontSize: 10 },
+        dataBackground: {
+          lineStyle: { color: ABSOLUTE, width: 1 },
+          areaStyle: { color: "rgba(198,40,40,0.12)" },
+        },
+      },
     ],
-    tooltip: {
-      trigger: "axis",
-      axisPointer: { type: "line" },
-    },
+    grid: [
+      { left: 118, right: 56, top: LINE_TOP, height: LINE_HEIGHT },
+      { left: 118, right: 56, top: THEME_TOP, bottom: CHART_BOTTOM },
+    ],
+    tooltip:
+      mode === "funds"
+        ? { trigger: "item", confine: true, formatter: formatTip }
+        : { trigger: "axis", axisPointer: { type: "line" } },
     xAxis: [
       {
         type: "time",
@@ -151,31 +298,18 @@ function buildOption(data: DabanHotThemesPayload) {
       },
     ],
     series: [
-      {
-        name: "打板等权累计",
-        type: "line",
-        xAxisIndex: 0,
-        yAxisIndex: 0,
-        showSymbol: false,
-        data: data.line.map((point) => [point.date, Number(point.level.toFixed(4))]),
-        lineStyle: { color: ABSOLUTE, width: 2 },
-        itemStyle: { color: ABSOLUTE },
-        endLabel: {
-          show: true,
-          formatter: (params: { value: [string, number] }) => Number(params.value[1]).toFixed(2),
-          color: ABSOLUTE,
-          fontSize: 11,
-        },
-      },
+      ...(mode === "funds" ? fundLineSeries(data) : [averageLineSeries(data)]),
       {
         name: "中证1000累计",
         type: "line",
         xAxisIndex: 0,
         yAxisIndex: 0,
         showSymbol: false,
+        z: 4,
         data: data.line.flatMap((point) => (point.indexLevel == null ? [] : [[point.date, Number(point.indexLevel.toFixed(4))]])),
         lineStyle: { color: INDEX, width: 1.5, type: "dashed" },
         itemStyle: { color: INDEX },
+        blur: { lineStyle: { opacity: 1, color: INDEX, width: 1.5, type: "dashed" } },
         endLabel: {
           show: true,
           formatter: (params: { value: [string, number] }) => Number(params.value[1]).toFixed(2),
