@@ -69,7 +69,7 @@ function pct(raw: string): string {
 }
 
 function payPhrase(text: string): string | null {
-  if (/按自然季度支付|按季度支付|按季支付/.test(text)) return "按自然季度支付"
+  if (/按自然季度支付|按季度支付|按季支付|每自然季结束后/.test(text)) return "按自然季度支付"
   if (/按月支付|按自然月支付/.test(text)) return "按月支付"
   if (/按年支付|按自然年支付/.test(text)) return "按年支付"
   return null
@@ -123,6 +123,35 @@ export function isWeakFormula(value: string | null | undefined): boolean {
 
 function shareClassLabelCount(s: string): number {
   return new Set(s.match(/[ABC]类/g) ?? []).size
+}
+
+/** How completely a 业绩报酬 string names classes, waivers, and distinct carry rates. */
+function carryClassSpecificity(s: string): { labels: number; waivers: number; distinctRates: number } {
+  const waiverClasses = new Set<string>()
+  for (const match of s.matchAll(/([ABC])类[^；;。]{0,16}不(?:收取|计提|提取)/g)) {
+    if (match[1]) waiverClasses.add(match[1])
+  }
+  const rateSet = new Set<string>()
+  const addRate = (raw: string) => {
+    const n = parseFloat(raw)
+    if (Number.isFinite(n) && n >= 10 && n <= 100) rateSet.add(String(n))
+  }
+  for (const match of s.matchAll(/(?:计提比例|超额计提|提取比例)\s*[为是：:]*\s*[【\[]?\s*([\d.]+)\s*%/g)) {
+    if (match[1]) addRate(match[1])
+  }
+  for (const match of s.matchAll(/[【\[]\s*([\d.]+)\s*(?:%\s*[】\]]|[】\]]\s*%)/g)) {
+    if (match[1]) addRate(match[1])
+  }
+  return { labels: shareClassLabelCount(s), waivers: waiverClasses.size, distinctRates: rateSet.size }
+}
+
+/** Keyword class schedule is richer than a single carry rate or a copied class list. */
+function carryScheduleIsRicher(current: string, next: string): boolean {
+  const cur = carryClassSpecificity(current)
+  const nxt = carryClassSpecificity(next)
+  if (nxt.labels > cur.labels) return true
+  if (nxt.waivers > cur.waivers && nxt.labels >= cur.labels) return true
+  return nxt.distinctRates >= 2 && nxt.distinctRates > cur.distinctRates && nxt.labels >= cur.labels
 }
 
 function isUnlabeledMultiRuleFeePay(s: string): boolean {
@@ -630,7 +659,9 @@ function hurdleFromWindow(window: string): string | null {
   }
   const m =
     window.match(/超过\s*([\d.]+)\s*%\s*部分/)
+    || window.match(/收益率(?:大于|高于|超过)\s*([\d.]+)\s*%/)
     || window.match(/R\s*(?:>|大于)\s*([\d.]+)\s*%/)
+    || window.match(/R\s*[-－]\s*[【\[]\s*([\d.]+)\s*%/)
   if (m?.[1]) return pct(m[1])
   if (/0%\s*<\s*R|R\s*>\s*0\s*%/.test(window)) return "0%"
   return null
@@ -676,6 +707,48 @@ function extractDiffTablePerfFees(text: string): ClassPerfFee[] {
   ]
 }
 
+/** 「A类份额：收益率大于3.5%时，超出部分计提比例为32%」. */
+function extractThresholdClassPerfFees(text: string): ClassPerfFee[] {
+  const s = flattenCjk(text)
+  const out: ClassPerfFee[] = []
+  const seen = new Set<string>()
+  const re = /([ABC])\s*类份额[：:][^。]{0,160}?收益率(?:大于|超过|高于)\s*([\d.]+)\s*%[^。]{0,80}?计提比例为\s*([\d.]+)\s*%/g
+  let match: RegExpExecArray | null
+  while ((match = re.exec(s)) !== null) {
+    const cls = match[1] as "A" | "B" | "C"
+    if (seen.has(cls)) continue
+    const rate = parseCarryPct(match[3])
+    const hurdleN = parseFloat(match[2])
+    if (!rate || !Number.isFinite(hurdleN) || hurdleN <= 0 || hurdleN >= 50) continue
+    seen.add(cls)
+    out.push({ cls, exempt: false, ratePct: rate, hurdlePct: pct(match[2]), formula: null })
+  }
+  const exemptRe = /([ABC])\s*类份额不(?:收取|计提|提取)业绩报酬/g
+  while ((match = exemptRe.exec(s)) !== null) {
+    const cls = match[1] as "A" | "B" | "C"
+    if (seen.has(cls)) continue
+    seen.add(cls)
+    out.push({ cls, exempt: true, ratePct: null, hurdlePct: null, formula: null })
+  }
+  return out
+}
+
+function collectBracketCarryEquations(scope: string): string[] {
+  const s = flatten(scope)
+  const bracketPct = String.raw`[【\[]\s*[\d.]+\s*(?:%\s*[】\]]|[】\]]\s*%)`
+  const re = new RegExp(
+    String.raw`E\s*[=＝]\s*K\s*[*×x]\s*[（(]\s*R\s*[-－]\s*${bracketPct}\s*[)）]\s*[*×x]\s*T\s*/\s*365\s*[*×x]\s*${bracketPct}`,
+    "g",
+  )
+  const out: string[] = []
+  let match: RegExpExecArray | null
+  while ((match = re.exec(s)) !== null) {
+    const eq = cleanEquation(match[0])
+    if (eq && !out.some((item) => item.replace(/\s/g, "") === eq.replace(/\s/g, ""))) out.push(eq)
+  }
+  return out
+}
+
 function extractShareClassPerfFees(text: string): ClassPerfFee[] {
   const s = flattenCjk(text)
   const out: ClassPerfFee[] = []
@@ -685,6 +758,7 @@ function extractShareClassPerfFees(text: string): ClassPerfFee[] {
     seen.add(fee.cls)
     out.push(fee)
   }
+  for (const fee of extractThresholdClassPerfFees(s)) push(fee)
   for (const cls of ["A", "B", "C"] as const) {
     const window = classSectionWindow(s, cls)
     if (!window) continue
@@ -896,6 +970,9 @@ export function extractFeePayFormulaFromText(text: string): string | null {
       break
     }
   }
+  for (const eq of collectBracketCarryEquations(s)) {
+    if (!eqParts.some((item) => item.replace(/\s/g, "") === eq.replace(/\s/g, ""))) eqParts.push(eq)
+  }
 
   if (!eqParts.length && !benchHead.length) {
     const y = s.match(/Y\s*[=＝]\s*F\s*[×x*]\s*\([^)]{3,40}\)\s*[×x*]\s*W/)
@@ -928,7 +1005,8 @@ function shareClassManageRates(text: string): string | null {
       continue
     }
     const found =
-      s.match(new RegExp(`${cls}\\s*类年(?:化)?管理费率\\s*([\\d.]+)\\s*%`))
+      s.match(new RegExp(`${cls}\\s*类(?:基金)?份额的?管理费率\\s*为\\s*年费率\\s*([\\d.]+)\\s*%`))
+      || s.match(new RegExp(`${cls}\\s*类年(?:化)?管理费率\\s*([\\d.]+)\\s*%`))
       || s.match(new RegExp(`${cls}\\s*类(?:基金)?份额的?年(?:化)?管理费率\\s*R?\\s*[为是：:]*\\s*([\\d.]+)\\s*%`))
       || s.match(new RegExp(`${cls}\\s*类(?:基金)?份额[^。]{0,40}?年(?:化)?管理费率\\s*R?\\s*[为是：:]*\\s*([\\d.]+)\\s*%`))
       || s.match(new RegExp(`${cls}\\s*类份额[^。]{0,90}?([\\d.]+)\\s*%的年费率`))
@@ -1266,7 +1344,8 @@ function perClassManageInfo(
   // Patterns ordered from most to least specific.
   // [^A-C。%]{0,20} keeps the gap short and prevents crossing another share-class header.
   const found =
-    text.match(new RegExp(`${cls}\\s*类年(?:化)?管理费率\\s*([\\d.]+)\\s*%`))
+    text.match(new RegExp(`${cls}\\s*类(?:基金)?份额的?管理费率\\s*为\\s*年费率\\s*([\\d.]+)\\s*%`))
+    || text.match(new RegExp(`${cls}\\s*类年(?:化)?管理费率\\s*([\\d.]+)\\s*%`))
     || text.match(new RegExp(`${cls}\\s*类(?:份额)?[^A-C。%]{0,20}年(?:化)?管理费率[为：:\\s]*([\\d.]+)\\s*%`))
     || text.match(new RegExp(`${cls}\\s*类(?:份额)[^A-C。%]{0,90}?([\\d.]+)\\s*%的年费率`))
     || text.match(new RegExp(`${cls}\\s*类份额\\s+([\\d.]+)\\s*%`))
@@ -1841,8 +1920,54 @@ export function extractFeePurchaseFromText(text: string): string | null {
   return flat
 }
 
+const HOLD_RATE_TAIL = String.raw`(?:（不含）|（含）)?(?:的)?(?:[，,]\s*)?(?:赎回\s*费\s*率)?[为是：:]?\s*`
+
+/** "A类…持有时间小于91天的为0.3%；大于等于91天的为0%" — the rate is not labeled 赎回费率. */
+function classHoldRedeemLine(window: string): string | null {
+  const band = window.match(
+    new RegExp(
+      String.raw`持有(?:时间|期限|期)?\s*(?:低于|小于|不足|少于|不满)\s*(\d+)\s*个?(?:自然日|天)${HOLD_RATE_TAIL}([\d.]+)\s*%[\s\S]{0,80}?(?:(?:大于等于|不低于|不少于|满)\s*\1\s*个?(?:自然日|天)(?:（含）)?|持有(?:时间|期限|期)?(?:在)?\s*\1\s*个?(?:自然日|天)\s*(?:（含）)?(?:及以上|以上|及以后))${HOLD_RATE_TAIL}([\d.]+)\s*%`,
+    ),
+  )
+  if (!band) return null
+  return `持有不足${band[1]}天赎回费${pct(band[2])}，满${band[1]}天${pct(band[3])}。`
+}
+
+function collectClassHoldRedeem(window: string, found: Map<"A" | "B" | "C", string>) {
+  const re = /([ABC])\s*类(?:基金)?份额/g
+  let match: RegExpExecArray | null
+  while ((match = re.exec(window)) !== null) {
+    const cls = match[1] as "A" | "B" | "C"
+    if (found.has(cls)) continue
+    const before = window.slice(Math.max(0, match.index - 16), match.index)
+    if (/投资于|其他|标的|底层|除\s*$/.test(before)) continue
+    const line = classHoldRedeemLine(window.slice(match.index, match.index + 220))
+    if (line) found.set(cls, line)
+  }
+}
+
+function extractClassHoldRedeem(text: string): Array<{ cls: "A" | "B" | "C"; line: string }> {
+  const found = new Map<"A" | "B" | "C", string>()
+  const windows = redeemFeeWindows(text)
+  for (const window of windows) collectClassHoldRedeem(window, found)
+  // A share-class slice can start at 「C类份额」, so the only 赎回费 hit is a later 清算 waiver.
+  if (found.size === 0) collectClassHoldRedeem(text, found)
+  return (["A", "B", "C"] as const)
+    .filter((cls) => found.has(cls))
+    .map((cls) => ({ cls, line: found.get(cls)! }))
+}
+
+function formatClassHoldRedeem(items: Array<{ cls: "A" | "B" | "C"; line: string }>): string | null {
+  if (!items.length) return null
+  const lines = new Set(items.map((item) => item.line))
+  if (items.length === 1 || lines.size === 1) return items[0].line
+  return `${items.map((item) => `${item.cls}类${item.line.replace(/。$/, "")}`).join("；")}。`
+}
+
 export function extractFeeRedeemFromText(text: string): string | null {
   const s = flattenCjk(text)
+  const classSchedule = formatClassHoldRedeem(extractClassHoldRedeem(s))
+  if (classSchedule) return classSchedule
   const schedule = extractRedeemSchedule(s)
   if (schedule) return schedule
   const band = s.match(
@@ -1866,7 +1991,7 @@ export function extractFeeRedeemFromText(text: string): string | null {
     const waiver = [...s.matchAll(/不收取赎回费|免赎回费|不设置赎回费|赎回费率为零/g)]
     const genuineWaiver = waiver.some((item) => {
       const ctx = nearby(s, item.index ?? 0, 18, 8)
-      return !/红利再投|再投资|临时开放/.test(ctx)
+      return !/红利再投|再投资|临时开放|清算|清盘|基金终止/.test(ctx)
     })
     if (genuineWaiver || /本基金的?赎回\s*费\s*率为\s*0\s*%/.test(s)) return "0%"
   }
@@ -1899,13 +2024,16 @@ function isLooseRedeemWaiver(value: string | null | undefined): boolean {
   return true
 }
 
-/** A flat 0%, or a waiver paraphrase, should yield to a holding-period schedule. */
+/** A flat percent, a liquidation waiver, or one class's rate should yield to the class schedule. */
 export function shouldUpgradeFeeRedeem(
   current: string | null | undefined,
   next: string | null | undefined,
 ): boolean {
   if (!isTimedRedeemFee(next) && !isTieredFeeText(next)) return false
-  return isFlatFeePercent(current) || isLooseRedeemWaiver(current)
+  if (isFlatFeePercent(current) || isLooseRedeemWaiver(current)) return true
+  if (!isTimedRedeemFee(next)) return false
+  return shareClassLabelCount(next ?? "") >= 2
+    && shareClassLabelCount(next ?? "") > shareClassLabelCount(current ?? "")
 }
 
 function preferFeeRedeem(
@@ -1946,18 +2074,23 @@ function classManageRateMap(value: string | null | undefined): Record<string, st
   return out
 }
 
-function shouldUpgradeFeeManage(
+/** True when the description lists two or more share classes at different management rates. */
+export function hasDistinctClassManageRates(value: string | null | undefined): boolean {
+  const map = classManageRateMap(value)
+  const rates = Object.values(map)
+  return Object.keys(map).length >= 2 && new Set(rates).size >= 2
+}
+
+export function shouldUpgradeFeeManage(
   current: string | null | undefined,
   next: string | null | undefined,
 ): boolean {
   const nxt = (next ?? "").trim()
   if (!nxt || isWeakFeeManage(nxt)) return false
   if (isWeakFeeManage(current)) return true
-  const nextMap = classManageRateMap(nxt)
-  const rates = Object.values(nextMap)
-  if (Object.keys(nextMap).length < 2 || new Set(rates).size < 2) return false
-  const curMap = classManageRateMap(current)
-  return Object.keys(curMap).length < 2
+  if (!hasDistinctClassManageRates(nxt)) return false
+  const curRates = Object.values(classManageRateMap(current))
+  return curRates.length < 2 || new Set(curRates).size < 2
 }
 
 function preferFeeManage(
@@ -2059,7 +2192,8 @@ export function shouldUpgradeFeePay(
 ): boolean {
   const nxt = (next ?? "").trim()
   if (!nxt || isWeakFeePay(nxt)) return false
-  return hasNumericCarryRate(nxt) && !hasNumericCarryRate(current ?? "")
+  if (hasNumericCarryRate(nxt) && !hasNumericCarryRate(current ?? "")) return true
+  return carryScheduleIsRicher(current ?? "", nxt)
 }
 
 export function shouldUpgradeFormula(
@@ -2068,7 +2202,8 @@ export function shouldUpgradeFormula(
 ): boolean {
   const nxt = (next ?? "").trim()
   if (!nxt || isWeakFormula(nxt)) return false
-  return hasNumericCarryRate(nxt) && !hasNumericCarryRate(current ?? "")
+  if (hasNumericCarryRate(nxt) && !hasNumericCarryRate(current ?? "")) return true
+  return carryScheduleIsRicher(current ?? "", nxt)
 }
 
 /** Keep a complete long 业绩报酬 write-up; only upgrade if current is weak, missing carry, or missing class labels. */
@@ -2078,7 +2213,7 @@ function preferFeePay(
 ): string | null | undefined {
   const compact = next && !isWeakFeePay(next) ? next : null
   if (compact && hasNumericCarryRate(compact) && !hasNumericCarryRate(current ?? "")) return compact
-  if (compact && shareClassLabelCount(compact) > shareClassLabelCount(current ?? "")) return compact
+  if (compact && carryScheduleIsRicher(current ?? "", compact)) return compact
   if (isWeakFeePay(current)) return compact
   return current
 }
@@ -2090,6 +2225,7 @@ function preferCarryComplete(
 ): string | null | undefined {
   const compact = next && !isWeak(next) ? next : null
   if (compact && hasNumericCarryRate(compact) && !hasNumericCarryRate(current ?? "")) return compact
+  if (compact && carryScheduleIsRicher(current ?? "", compact)) return compact
   return preferClassLabeled(current, next, isWeak)
 }
 
@@ -2108,13 +2244,19 @@ export function fillMissingElementsFromKeywords<T extends KeywordFillable>(
     out.fee_manage,
     summarizeFeeManageDesc(source, out.fee_manage, out.fee_manage_rate),
   )
-  // Derive fee_manage_rate from fee_manage text when the rate field is missing
+  // Derive fee_manage_rate from fee_manage text when the rate field is missing.
+  // Distinct A/B/C rates have no single number, so the description stays the source.
   if (!out.fee_manage_rate || parseFloat(String(out.fee_manage_rate)) === 0) {
     const rateMatch = (out.fee_manage ?? "").match(/年管理费率(\d+\.?\d*)\s*%/)
     if (rateMatch?.[1]) {
       const n = parseFloat(rateMatch[1])
       if (Number.isFinite(n) && n > 0 && n <= 10) out.fee_manage_rate = `${n}%`
     }
+  }
+  const classManage = shareClassManageRates(`${source}\n${out.fee_manage ?? ""}`)
+  if (classManage) {
+    const classNums = [...classManage.matchAll(/([\d.]+)\s*%/g)].map((match) => match[1])
+    if (new Set(classNums).size > 1) out.fee_manage_rate = null
   }
   out.fee_pay = preferFeePay(out.fee_pay, summarizeFeePayDesc(source))
   out.add_amount = preferCompact(out.add_amount, extractAddAmountFromText(source), isWeakAddAmount)

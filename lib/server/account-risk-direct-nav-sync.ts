@@ -8,6 +8,7 @@ import fs from "fs"
 import path from "path"
 
 import { publicQuery, query } from "@/lib/db"
+import { isStoppedCfmmcAccount } from "@/lib/server/account-risk-import"
 import {
   aggregateEquityByDate,
   compoundAccountRiskNav,
@@ -92,6 +93,12 @@ function loadMappings(): AccountRiskDirectNavMapping[] {
 function saveMappings(mappings: unknown[]): void {
   fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true })
   fs.writeFileSync(CONFIG_FILE, `${JSON.stringify({ mappings }, null, 2)}\n`, "utf8")
+}
+
+function directMappingStopped(mapping: AccountRiskDirectNavMapping): boolean {
+  if (mapping.accountNo && isStoppedCfmmcAccount(mapping.accountNo)) return true
+  const book = findBookForMapping(mapping)
+  return !!book?.cfmmcUserId && isStoppedCfmmcAccount(book.cfmmcUserId)
 }
 
 function findBookForMapping(mapping: AccountRiskDirectNavMapping): ImportBook | null {
@@ -246,6 +253,7 @@ export async function listAccountRiskDirectMarketValues(opts?: {
     const mapping = normalizeMapping(raw)
     if (!mapping || mapping.enabled === false) continue
     const live = withLiveDisplayName(mapping)
+    if (directMappingStopped(live)) continue
     const key = live.productCode.trim().toUpperCase()
     if (!key || seen.has(key)) continue
     const days = aggregateEquityByDate(await loadEquityRows(live))
@@ -552,6 +560,9 @@ async function syncOne(mapping: AccountRiskDirectNavMapping): Promise<AccountRis
   }
   if (!live.enabled) {
     return { ...base, status: "skipped", error: "disabled" }
+  }
+  if (directMappingStopped(live)) {
+    return { ...base, status: "skipped", error: "账户已停止" }
   }
   const rows = await loadEquityRows(live)
   const days = aggregateEquityByDate(rows)

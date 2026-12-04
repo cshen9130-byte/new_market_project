@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Input } from "@/components/ui/input"
+import { MomRcImportFolderTree } from "@/components/ma/mom-import-folder-tree"
 
 type FolderEntry = { name: string; fileCount: number }
 
@@ -71,6 +72,7 @@ export default function DataImportPage() {
   const [expandedFolder, setExpandedFolder] = useState<string | null>(null)
   const [folderFiles, setFolderFiles] = useState<Record<string, string[]>>({})
   const [loadingFolder, setLoadingFolder] = useState<string | null>(null)
+  const [importTreeRefresh, setImportTreeRefresh] = useState(0)
 
   const [dateStatus, setDateStatus] = useState<{
     scanFrom: string
@@ -272,6 +274,7 @@ export default function DataImportPage() {
       toast({ title: "加载失败", description: e instanceof Error ? e.message : "加载目录失败", variant: "destructive" })
     } finally {
       setIsLoading(false)
+      setImportTreeRefresh((n) => n + 1)
     }
   }, [toast])
 
@@ -973,7 +976,7 @@ export default function DataImportPage() {
       <div>
         <h1 className="text-3xl font-semibold tracking-tight">数据导入</h1>
         <p className="mt-2 text-muted-foreground">
-          管理 <code className="font-mono text-xs bg-muted px-1 py-0.5 rounded">mom_data/03.投顾逐日</code> 目录中的逐日核算数据。
+          管理 <code className="font-mono text-xs bg-muted px-1 py-0.5 rounded">mom_data/03.投顾逐日</code>（荣熙恒盈2号）和 <code className="font-mono text-xs bg-muted px-1 py-0.5 rounded">mom_data/03.投顾逐日-如川</code>（如川套利）目录中的逐日核算数据。
         </p>
       </div>
 
@@ -1056,7 +1059,7 @@ export default function DataImportPage() {
         <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
           <UploadCloud className={`h-8 w-8 ${isDragOver ? "text-primary" : "text-muted-foreground"}`} />
           <p className="text-sm font-medium">拖放 ZIP 文件到此处</p>
-          <p className="text-xs text-muted-foreground">支持一次拖入多个 .zip。压缩包内可以是 .xlsx 或 .xls</p>
+          <p className="text-xs text-muted-foreground">支持一次拖入多个 .zip。压缩包内可以是 .xlsx 或 .xls。rc 开头的核算文件会放进下方的如川目录。</p>
           <Button
             variant="outline"
             size="sm"
@@ -1510,6 +1513,8 @@ export default function DataImportPage() {
           </div>
         </CardContent>
       </Card>
+
+      <MomRcImportFolderTree refreshKey={importTreeRefresh} />
 
       {/* ── Capital Flow Import ────────────────────────────────────────────── */}
       <Card className="border-border/60">

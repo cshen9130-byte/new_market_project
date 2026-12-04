@@ -19,7 +19,7 @@ Usage
   python scripts/ma/nightly_etl.py --step ops_ledger_from_valuation
   python scripts/ma/nightly_etl.py --step dd_materials_links
   python scripts/ma/nightly_etl.py --group macro   # macro-market charts only
-  python scripts/ma/nightly_etl.py --group stock   # stock-market charts only (A-share crowding)
+  python scripts/ma/nightly_etl.py --group stock   # stock-market charts (crowding + 国家队净申赎)
   python scripts/ma/nightly_etl.py --group amac    # AMAC fund + futures 资管 lists → private_fund_info
   python scripts/ma/nightly_etl.py --backfill    # force full history reload (2023-01-01 → today)
 
@@ -5860,8 +5860,53 @@ def step_index_valuation(conn, *, force: bool = False) -> int:
     return int(payload.get("rows") or 0)
 
 
-# Steps that refresh /ma/dashboard/stock-market charts (crowding, board share, top stocks, hot sectors, valuation).
+def step_national_team_etf(conn, *, force: bool = False) -> int:
+    """Refresh 泛国家队观察池 ETF shares and the stock-market 净申赎 chart.
+
+    Starts a few sessions before the last derived day so a late share file can
+    correct the tail, and never looks back more than 120 days on a catch-up.
+    """
+    today = date.today()
+    start = today - timedelta(days=45)
+    last = None
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.derived_national_team_daily')")
+            if cur.fetchone()[0]:
+                cur.execute("SELECT max(trade_date) FROM derived_national_team_daily")
+                last = cur.fetchone()[0]
+    except Exception:
+        conn.rollback()
+        last = None
+    if last and not force:
+        start = min(start, last - timedelta(days=5))
+    floor = today - timedelta(days=120)
+    if start < floor:
+        start = floor
+    if start > today:
+        start = today
+    log.info(
+        "national_team_etf window %s → %s (last derived %s)",
+        iso(start),
+        iso(today),
+        last or "none",
+    )
+    payload = run_script(
+        "fetch_national_team_etf.py",
+        extra_args=["--start", iso(start), "--end", iso(today)],
+        timeout=1800,
+        log_stderr=True,
+    )
+    if not payload or payload.get("ok") is False or payload.get("error"):
+        detail = (payload or {}).get("error") or "no summary"
+        raise RuntimeError(f"national_team_etf fetch failed: {detail}")
+    log.info("national_team_etf derived %s → %s", payload.get("min"), payload.get("max"))
+    return int(payload.get("rows") or 0)
+
+
+# Steps that refresh /ma/dashboard/stock-market charts (crowding, board share, top stocks, hot sectors, valuation, 国家队净申赎).
 STOCK_STEPS = [
+    "national_team_etf",
     "ashare_daily",
     "ashare_stock_names",
     "ashare_index",
@@ -5909,6 +5954,7 @@ ORDERED_STEPS = [
     "ashare_board_amount_hist",
     "ashare_sector_fund_flow",
     "index_valuation",
+    "national_team_etf",
     "derive_basis",
     "repair_basis_annualization",  # fix far L1 days-to-expiry / annualized spikes
     "derive_basis_cont",
@@ -6065,6 +6111,7 @@ def main():
         "ashare_board_amount_hist": lambda: step_ashare_board_amount_hist(conn, force=force),
         "ashare_sector_fund_flow": lambda: step_ashare_sector_fund_flow(conn, force=force),
         "index_valuation":         lambda: step_index_valuation(conn, force=force),
+        "national_team_etf":       lambda: step_national_team_etf(conn, force=force),
         "derive_basis":          lambda: step_compute_basis_daily(conn, force=force),
         "repair_basis_annualization": lambda: step_repair_basis_annualization(conn, force=force),
         "derive_basis_cont":     lambda: step_compute_basis_cont_daily(conn, force=force),

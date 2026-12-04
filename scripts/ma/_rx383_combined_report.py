@@ -30,8 +30,8 @@ from cn_market_holidays import is_cn_market_closed  # noqa: E402
 from mom_data_etl import get_conn  # noqa: E402
 
 # Sample end. Metal-rule thresholds stay the ones read off 15 Oct–3 Nov.
-REPORT_END = pd.Timestamp("2026-11-19")
-REPORT_END_CN = "11 月 19 日"
+REPORT_END = pd.Timestamp("2026-12-03")
+REPORT_END_CN = "12 月 3 日"
 
 # Shanghai: 5th-to-last session of the month before delivery.
 _SHFE = {"CU", "AL", "ZN", "PB", "NI", "SN", "AU", "AG", "RB", "HC", "BU", "RU", "FU", "SP", "SS", "AO", "BR"}
@@ -41,9 +41,8 @@ _SHFE = {"CU", "AL", "ZN", "PB", "NI", "SN", "AU", "AG", "RB", "HC", "BU", "RU",
 _DCE = {"A", "B", "C", "CS", "EB", "EG", "I", "J", "JD", "JM", "L", "LH", "M", "P", "PG", "PP", "V", "Y"}
 _DCE_TWO_MONTH = {("A", 1), ("C", 1)}
 # Zhengzhou: 3rd trading day on or before the 15th of the month before delivery.
-# Cotton, sugar, rapeseed oil and rapeseed meal January options use two months before.
+# January cotton and sugar were still trading on 3 Dec 2026, so they use this date.
 _CZCE = {"AP", "CF", "CJ", "CY", "FG", "MA", "OI", "PF", "PK", "PL", "PR", "PX", "RM", "SA", "SF", "SH", "SM", "SR", "TA", "UR", "ZC"}
-_CZCE_TWO_MONTH = {("CF", 1), ("SR", 1), ("OI", 1), ("RM", 1)}
 # Guangzhou lithium carbonate: 5th trading day of the month before delivery.
 _GFEX = {"LC"}
 # CFFEX index options expire on the third Friday of the contract month.
@@ -132,8 +131,7 @@ def option_expiry(product: str, month: str) -> date | None:
         py, pm = _prior_month(year, mon, back)
         return _nth_trading_day(py, pm, 12)
     if product in _CZCE:
-        back = 2 if (product, mon) in _CZCE_TWO_MONTH else 1
-        py, pm = _prior_month(year, mon, back)
+        py, pm = _prior_month(year, mon, 1)
         return _nth_on_or_before(py, pm, 15, 3)
     if product in _GFEX:
         py, pm = _prior_month(year, mon, 1)
@@ -191,7 +189,7 @@ def load() -> dict:
                    low::float8 AS low, close::float8 AS close,
                    clear::float8 AS clear, COALESCE(volume, 0)::float8 AS volume
             FROM raw_futures_contracts_daily
-            WHERE trade_date BETWEEN DATE '2026-09-15' AND DATE '2026-11-19'
+            WHERE trade_date BETWEEN DATE '2026-09-15' AND DATE '2026-12-03'
             """,
         )
         ak = prof.read_sql(
@@ -202,7 +200,7 @@ def load() -> dict:
                    low::float8 AS low, close::float8 AS close,
                    clear::float8 AS clear, COALESCE(volume, 0)::float8 AS volume
             FROM raw_akshare_futures_daily
-            WHERE trade_date BETWEEN DATE '2026-09-15' AND DATE '2026-11-19'
+            WHERE trade_date BETWEEN DATE '2026-09-15' AND DATE '2026-12-03'
             """,
         )
         hist_ohlc = prof.read_sql(
@@ -213,7 +211,7 @@ def load() -> dict:
                    low::float8 AS low, close::float8 AS close,
                    clear::float8 AS clear
             FROM raw_futures_contracts_daily
-            WHERE trade_date BETWEEN DATE '2026-06-01' AND DATE '2026-11-19'
+            WHERE trade_date BETWEEN DATE '2026-06-01' AND DATE '2026-12-03'
             """,
         )
         hist_ak = prof.read_sql(
@@ -224,7 +222,7 @@ def load() -> dict:
                    low::float8 AS low, close::float8 AS close,
                    clear::float8 AS clear
             FROM raw_akshare_futures_daily
-            WHERE trade_date BETWEEN DATE '2026-06-01' AND DATE '2026-11-19'
+            WHERE trade_date BETWEEN DATE '2026-06-01' AND DATE '2026-12-03'
             """,
         )
         civ = prof.read_sql(
@@ -232,7 +230,7 @@ def load() -> dict:
             """
             SELECT trade_date::date AS dt, LOWER(underlying_key) AS product, iv::float8 AS iv
             FROM raw_commodity_option_iv_daily
-            WHERE trade_date BETWEEN DATE '2026-06-01' AND DATE '2026-11-19'
+            WHERE trade_date BETWEEN DATE '2026-06-01' AND DATE '2026-12-03'
             """,
         )
         opt_px = prof.read_sql(
@@ -240,7 +238,7 @@ def load() -> dict:
             """
             SELECT trade_date::date AS dt, contract, COALESCE(clear, close)::float8 AS px
             FROM raw_options_contracts_daily
-            WHERE trade_date BETWEEN DATE '2026-09-15' AND DATE '2026-11-19'
+            WHERE trade_date BETWEEN DATE '2026-09-15' AND DATE '2026-12-03'
               AND COALESCE(clear, close) > 0
             """,
         )
@@ -968,7 +966,7 @@ def _option_closes(product: str, month: str, cp: str, strike: float) -> pd.DataF
             SELECT trade_date::date AS dt, clear::float8 AS close, volume::float8 AS volume
             FROM raw_options_contracts_daily
             WHERE regexp_replace(contract, '\\.[A-Za-z]+$', '') = %s
-              AND trade_date BETWEEN DATE '2026-10-01' AND DATE '2026-11-19'
+              AND trade_date BETWEEN DATE '2026-10-01' AND DATE '2026-12-03'
             ORDER BY trade_date
             """,
             (code,),
@@ -1629,9 +1627,9 @@ def category_examples(opt: pd.DataFrame, ohlc: pd.DataFrame) -> list[dict]:
     # Expiry-day sell lots: both-only 53, both-wing 4, one-wing 28, one-naked 33.
     out = []
     rows = (
-        ("both_open", "RB", "2701", "2026-10-19", "2026-11-19", False, "螺纹 RB2701  短宽跨式", "cat_open_both.png",
+        ("both_open", "RB", "2701", "2026-10-19", "2026-12-03", False, "螺纹 RB2701  短宽跨式", "cat_open_both.png",
          [("C", 3500, True, 10, 5.0), ("P", 2750, True, 10, 3.5)]),
-        ("both_wing_open", "M", "2701", "2026-10-21", "2026-11-19", False, "豆粕 M2701  短宽跨式加近买", "cat_open_wing.png",
+        ("both_wing_open", "M", "2701", "2026-10-21", "2026-12-03", False, "豆粕 M2701  短宽跨式加近买", "cat_open_wing.png",
          [("C", 3800, True, 15, 4.5), ("P", 2600, True, 10, 1.5), ("C", 3700, False, 2, 6.5)]),
         ("one_wing_open", "C", "2701", "2026-10-22", "2026-11-17", False, "玉米 C2701  比率价差", "cat_open_one.png",
          [("C", 2440, True, 20, 3.5), ("C", 2400, False, 2, 5.0)]),
@@ -2357,12 +2355,12 @@ def exposure_facts() -> dict:
         opt = base.prof.read_sql(conn, """
             SELECT trade_date::date AS dt, contract, close::float8 AS px, volume::float8 AS volume
             FROM raw_options_contracts_daily
-            WHERE trade_date BETWEEN DATE '2026-10-01' AND DATE '2026-11-19'
+            WHERE trade_date BETWEEN DATE '2026-10-01' AND DATE '2026-12-03'
         """)
         fut = base.prof.read_sql(conn, """
             SELECT trade_date::date AS dt, contract, COALESCE(clear, close)::float8 AS px
             FROM raw_futures_contracts_daily
-            WHERE trade_date BETWEEN DATE '2026-10-01' AND DATE '2026-11-19'
+            WHERE trade_date BETWEEN DATE '2026-10-01' AND DATE '2026-12-03'
         """)
     finally:
         conn.close()
@@ -2739,7 +2737,10 @@ def write_exposure(doc, add_fig, add_tab) -> None:
     _gloss(doc, "Delta", f"两翼对掉了。涨 1% 只有 {_wan(f['opt_1pct'])}。期货不在这张图里。")
     prof.heading(doc, "Delta · 方向", 2)
     _gloss(doc, "手段", "卖远翼。认购的空和认沽的多对掉。")
-    _gloss(doc, "另外", "碳酸锂、生猪另有期货空头。这是下跌敞口。")
+    held_now = "、".join(
+        f"{_cn_name(p)} {abs(float(n)):.0f} 手" for p, n, _y in f["fut_rows"] if abs(float(n)) >= 0.5
+    )
+    _gloss(doc, "另外", f"期末期货还空着{held_now}。碳酸锂期货在 11 月 16 日买平。这是下跌敞口。" if held_now else "期末没有期货净持仓。")
     add_fig(f["charts"]["delta"], f"{REPORT_END_CN}的方向。海军蓝是期权，金色是期货。单位是手。")
     _gloss(doc, "数字", f"期权 {f['opt_delta']:+.1f} 手。期货 {fut_bits}。")
     _gloss(doc, "涨 1%", f"期权 {_wan(f['opt_1pct'])}。期货 {_wan(f['fut_1pct'])}。")
@@ -3329,7 +3330,7 @@ def write_doc(path, summary, pick, timing, months, rows, tape, both, only_opt, f
     )
     prof.para(
         doc,
-        f"每一块下面有两笔。第一笔到 {REPORT_END_CN}还开着，重估用期权结算价，不是已经落袋的数字。"
+        f"每一块下面有两笔。螺纹和豆粕到 {REPORT_END_CN}还开着，重估用期权结算价，不是已经落袋的数字。玉米和鸡蛋在 11 月 17 日到期。"
         "第二笔已经在到期日了结。卖开之后走到 10 月 23 日或 10 月 26 日的，有 118 手："
         f"{CAT_BOTH} 53 手；{CAT_BOTH_BUY} 4 手；{CAT_RATIO} 28 手；{CAT_NAKED} 33 手。"
         "另外 5 手是当天买进的那一翼，也在同一批里平掉。成交价记成行权价，权利金为 0。",
@@ -3440,7 +3441,7 @@ def write_doc(path, summary, pick, timing, months, rows, tape, both, only_opt, f
         doc,
         f"开仓日到该合约的交易所到期日，按自然日计。{dte['lots']:.0f} 手期权开仓都算上，卖开 {dte['sell']:.0f} 手、买开 {dte['buy']:.0f} 手。"
         f"手数加权中位 {dte['p50']:.0f} 天，四分位 {dte['p25']:.0f} 天和 {dte['p75']:.0f} 天，最短 {dte['min']} 天，最长 {dte['max']} 天。"
-        f"最短是 10 月 22 日的镍 11 月，到期日 10 月 26 日，隔了 4 天。"
+        "最短是 4 天。10 月 22 日的镍 11 月到 10 月 26 日，11 月 20 日的铜和锡 12 月到 11 月 24 日，12 月 3 日的碳酸锂 1 月到 12 月 7 日。"
         f"最长是 10 月 19 日的螺纹 1 月，到期日 12 月 25 日，隔了 67 天。"
         f"{dte['near']:.0f} 手在 14 天以内，其中 {oct_lots:.0f} 手的到期日是 10 月 23 日或 10 月 26 日。"
         f"{dte['far']:.0f} 手在 46 天及以上。",
@@ -3541,10 +3542,10 @@ def write_doc(path, summary, pick, timing, months, rows, tape, both, only_opt, f
     prof.heading(doc, "六、样本就这么长", 1)
     prof.para(
         doc,
-        f"从 10 月 15 日到 {REPORT_END_CN}，上期所到期日过了 10 月 26 日，大商所 11 月期权的到期日过了 10 月 23 日。走到这两个日子的空头，在当天收盘批次了结。"
+        f"从 10 月 15 日到 {REPORT_END_CN}，上期所到期日过了 10 月 26 日和 11 月 24 日，大商所 11 月期权的到期日过了 10 月 23 日。11 月 24 日他把还在仓里的 12 月铜、镍、铅、锡买平，并开到 1 月。走到 10 月 26 日和 10 月 23 日的空头，在当天收盘批次了结。"
         "螺纹 1 月的到期日是 12 月 25 日，豆粕 1 月是 12 月 16 日，到样本结束都还开着。玉米 1 月和鸡蛋 12 月在 11 月 17 日到期，已经落在这一窗里。"
         "卖虚值。到期日当天，该月份的空头在收盘批次了结；到期日之前大部分留着，盘中买平的是少数。碳酸锂期货空头在 11 月 16 日买平，生猪期货空头还留着。"
-        "选品种的模型打中三成，高于随机，还不能按名单逐个下单。"
+        f"选品种的模型打中 {logit.get('hits', 0)}/{logit.get('k', 0)}，随机大约 {float(rnd.get('mean') or float('nan')):.0%}，还不能按名单逐个下单。"
         + intraday_close,
     )
     write_expiry_compare(doc, add_tab, add_fig)
@@ -3809,7 +3810,7 @@ _HYP_FIXES = (
     ("写在第六部分。", "写在「有色：哪一天做、做几个、为什么放过第一名」。"),
     ("那份模型在第七部分。", "那份模型在「有色开仓模型」。"),
     ("在第八部分。", "在「有色开哪张合约、权利金写多少」。"),
-    ("在第九部分。", "在「11月3日到19日，模型开什么、他做了什么」。"),
+    ("在第九部分。", "在「11月3日到12月3日，模型开什么、他做了什么」。"),
 )
 
 
@@ -4068,7 +4069,7 @@ def relocate_metal_model(doc) -> None:
         if "还是第七部分那套规则" in tx:
             _rename_heading(el, tx.replace("还是第七部分那套规则", "还是「有色开仓模型」那套规则"))
     hold = _heading_by_title(doc, "持有到到期", start=True)
-    note = "规则、合约、11 月 3 日到 19 日，写在预测模型。"
+    note = "规则、合约、11 月 3 日到 12 月 3 日，写在预测模型。"
     if any(note in _body_text(el) for el in doc.element.body):
         return
     lines = (
@@ -4243,7 +4244,8 @@ def _renumber_captions(body) -> None:
             tab_n += 1
             new = tab_n
         pending.append((el, kind, old, new, tx))
-    if fig_n != 62 or tab_n != 30:
+    # 62 was the 19-product book. Silver (AG) is the 20th product chart.
+    if fig_n != 63 or tab_n != 30:
         raise RuntimeError(f"caption count 图{fig_n} 表{tab_n}")
     for el, kind, old, new, tx in pending:
         if old == new:

@@ -1,16 +1,16 @@
 import fs from "fs"
 import path from "path"
 import AdmZip from "adm-zip"
+import { isInsideMomImportDir, resolveMomImportDir } from "@/lib/server/mom-data-standardize-names"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
-
-const BASE_DIR = process.env.MOM_DATA_DIR ?? path.join(process.cwd(), "..", "mom_data", "03.投顾逐日")
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url)
   const folder = searchParams.get("folder") ?? ""
   const all = searchParams.get("all") === "1"
+  const { dir: BASE_DIR, label } = resolveMomImportDir(searchParams.get("root"))
 
   if (!fs.existsSync(BASE_DIR)) {
     return new Response("目录不存在", { status: 404 })
@@ -19,13 +19,12 @@ export async function GET(request: Request) {
   const zip = new AdmZip()
 
   if (all) {
-    // Zip the entire BASE_DIR (all sub-folders and their files)
-    zip.addLocalFolder(BASE_DIR, "03.投顾逐日")
+    zip.addLocalFolder(BASE_DIR, label)
     const buf = zip.toBuffer()
     return new Response(buf, {
       headers: {
         "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent("03.投顾逐日.zip")}`,
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(`${label}.zip`)}`,
         "Cache-Control": "no-store",
       },
     })
@@ -37,8 +36,7 @@ export async function GET(request: Request) {
 
   const folderPath = path.resolve(BASE_DIR, folder)
 
-  // Path traversal guard
-  if (!folderPath.startsWith(path.resolve(BASE_DIR))) {
+  if (!isInsideMomImportDir(folderPath, BASE_DIR)) {
     return new Response("非法路径", { status: 403 })
   }
 

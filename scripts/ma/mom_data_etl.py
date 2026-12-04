@@ -3,7 +3,7 @@
 Incremental MOM trade-detail ETL
 ================================
 
-Reads MOM 投顾逐日 workbooks from 03.投顾逐日.
+Reads MOM 投顾逐日 workbooks from 03.投顾逐日 and rc workbooks from 03.投顾逐日-如川.
 
 Two layouts share one database shape:
 - through 2026-11-17: .xlsx, sheet 客户交易核算日报, account at D6, header row 11
@@ -959,12 +959,15 @@ def clean_cell(value):
 
 
 def is_excluded_mom_workbook(filename: str) -> bool:
-    """如川 rc* files ship in the same zip as 恒盈2 rx* files. MOM imports rx only."""
+    """rc* workbooks belong in 03.投顾逐日-如川. The rx scan skips them so a leftover is not imported twice."""
     name = Path(filename).name
     return re.match(r"(?i)^(?:核算信息_)?rc(?=\d|_)", name) is not None
 
 
-def collect_xlsx_files(base_dir: Path) -> List[Path]:
+RC_DIR_NAME = "03.投顾逐日-如川"
+
+
+def collect_xlsx_files(base_dir: Path, *, skip_rc: bool = True) -> List[Path]:
     files: List[Path] = []
     if not base_dir.exists():
         return files
@@ -975,10 +978,29 @@ def collect_xlsx_files(base_dir: Path) -> List[Path]:
         for file_path in sorted(folder.iterdir()):
             if not file_path.is_file() or file_path.suffix.lower() not in WORKBOOK_SUFFIXES:
                 continue
-            if file_path.name.startswith("~$") or is_excluded_mom_workbook(file_path.name):
+            if file_path.name.startswith("~$"):
+                continue
+            if skip_rc and is_excluded_mom_workbook(file_path.name):
                 continue
             files.append(file_path)
     return files
+
+
+def iter_import_jobs(base_dir: Path) -> List[Tuple[Path, Path, str]]:
+    """(workbook, base dir for the relative path, source_file_rel prefix)."""
+    jobs: List[Tuple[Path, Path, str]] = [
+        (file_path, base_dir, "") for file_path in collect_xlsx_files(base_dir, skip_rc=True)
+    ]
+    rc_dir = base_dir.parent / RC_DIR_NAME
+    jobs.extend(
+        (file_path, rc_dir, "如川/")
+        for file_path in collect_xlsx_files(rc_dir, skip_rc=False)
+    )
+    return jobs
+
+
+def _job_rel(file_path: Path, base_dir: Path, rel_prefix: str) -> str:
+    return rel_prefix + str(file_path.relative_to(base_dir)).replace("\\", "/")
 
 
 def column_letter_to_index(column_letters: str) -> int:
@@ -1632,7 +1654,13 @@ def ensure_tables(conn) -> None:
 
 
 def load_file_state(conn, files: List[Path], base_dir: Path) -> Dict[str, Tuple[datetime, int, str, int]]:
-    """Return per-file processing state keyed by relative path.
+    """Return per-file processing state keyed by relative path."""
+    rels = [str(p.relative_to(base_dir)).replace("\\", "/") for p in files]
+    return load_file_state_rels(conn, rels)
+
+
+def load_file_state_rels(conn, rels: List[str]) -> Dict[str, Tuple[datetime, int, str, int]]:
+    """Return per-file processing state keyed by source_file_rel.
 
     Value tuple is (mtime, size, status, ingested_rows) where ingested_rows is
     the total number of rows written across every detail/position/report table
@@ -1640,7 +1668,6 @@ def load_file_state(conn, files: List[Path], base_dir: Path) -> Dict[str, Tuple[
     failed or produced no data on a previous run, instead of skipping them
     forever just because their mtime/size are unchanged.
     """
-    rels = [str(p.relative_to(base_dir)).replace("\\", "/") for p in files]
     if not rels:
         return {}
 
@@ -1697,10 +1724,10 @@ def upsert_file_state(conn, file_rel: str, mtime_dt: datetime, size: int, accoun
         )
 
 
-def process_file(conn, base_dir: Path, file_path: Path) -> Tuple[bool, str]:
+def process_file(conn, base_dir: Path, file_path: Path, rel_prefix: str = "") -> Tuple[bool, str]:
     from psycopg2.extras import execute_values  # type: ignore[import-untyped]
 
-    rel = str(file_path.relative_to(base_dir)).replace("\\", "/")
+    rel = _job_rel(file_path, base_dir, rel_prefix)
     try:
         stat = file_path.stat()
     except FileNotFoundError:
@@ -1755,8 +1782,6 @@ def process_file(conn, base_dir: Path, file_path: Path) -> Tuple[bool, str]:
             daily_report_fund_flow_rows = parse_fund_flow_grid(daily_grid)
 
         trade_date = normalize_trade_date(trade_date_raw)
-        if re.match(r"(?i)^rc(?=\d|_)", account or ""):
-            return True, f"skipped rc account: {rel}"
         if not account or not trade_date:
             upsert_file_state(conn, rel, mtime_dt, size, account, trade_date, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "error", "Missing account/date in summary")
             conn.commit()
@@ -2090,8 +2115,8 @@ def _dedup_detail_table(conn, table: str, acct_col: str, date_col: str) -> None:
 
 
 def run(base_dir: Path, reset: bool = False, skip_market_data: bool = False, skip_dedup: bool = False) -> int:
-    files = collect_xlsx_files(base_dir)
-    if not files:
+    jobs = iter_import_jobs(base_dir)
+    if not jobs:
         print(json.dumps({"job": JOB_NAME, "processed": 0, "changed": 0, "message": "No workbook files found"}, ensure_ascii=False))
         return 0
 
@@ -2118,11 +2143,11 @@ def run(base_dir: Path, reset: bool = False, skip_market_data: bool = False, ski
         if not skip_dedup:
             _dedup_all_tables(conn)  # repair rename-caused duplicates in all mom_ tables
 
-        state = load_file_state(conn, files, base_dir)
+        state = load_file_state_rels(conn, [_job_rel(p, b, prefix) for p, b, prefix in jobs])
 
-        changed: List[Path] = []
-        for p in files:
-            rel = str(p.relative_to(base_dir)).replace("\\", "/")
+        changed: List[Tuple[Path, Path, str]] = []
+        for p, b, prefix in jobs:
+            rel = _job_rel(p, b, prefix)
             try:
                 stat = p.stat()
             except FileNotFoundError:
@@ -2134,7 +2159,7 @@ def run(base_dir: Path, reset: bool = False, skip_market_data: bool = False, ski
 
             old = state.get(rel)
             if not old:
-                changed.append(p)
+                changed.append((p, b, prefix))
                 continue
             old_mtime, old_size, old_status, old_rows = old
             file_changed = (
@@ -2147,14 +2172,14 @@ def run(base_dir: Path, reset: bool = False, skip_market_data: bool = False, ski
             # (and its trade date) from every downstream chart forever.
             needs_retry = old_status != "ok" or old_rows == 0
             if file_changed or needs_retry:
-                changed.append(p)
+                changed.append((p, b, prefix))
 
         ok_count = 0
         err_count = 0
         messages: List[str] = []
 
-        for fp in progress(changed, desc="处理文件", total=len(changed)):
-            ok, msg = process_file(conn, base_dir, fp)
+        for fp, file_base, rel_prefix in progress(changed, desc="处理文件", total=len(changed)):
+            ok, msg = process_file(conn, file_base, fp, rel_prefix)
             messages.append(msg)
             if ok:
                 ok_count += 1
@@ -2190,7 +2215,7 @@ def run(base_dir: Path, reset: bool = False, skip_market_data: bool = False, ski
         )
         out = {
             "job": JOB_NAME,
-            "total_files": len(files),
+            "total_files": len(jobs),
             "changed_files": len(changed),
             "processed_ok": ok_count,
             "processed_error": err_count,

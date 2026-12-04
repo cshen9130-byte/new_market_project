@@ -3,6 +3,7 @@
  * Queries public.cfmmc_daily_summary only. Does not read or write public.mom_*.
  */
 import { publicQuery } from "@/lib/db"
+import { isStoppedCfmmcAccount } from "@/lib/server/account-risk-import"
 import { productNameFromClientLabel } from "@/lib/server/account-risk-product-elements"
 import { aggregateEquityByDate, compoundAccountRiskNav } from "@/lib/server/account-risk-nav"
 import { listFundSingleAccounts } from "@/lib/server/ops-fund-single-accounts"
@@ -91,7 +92,7 @@ export async function listCfmmcCompareAccounts(): Promise<CfmmcCompareAccount[]>
     company_name: string | null
   }>).flatMap((row) => {
     const accountNo = String(row.account_no || "").trim()
-    if (!accountNo) return []
+    if (!accountNo || isStoppedCfmmcAccount(accountNo)) return []
     const fundName = productNameFromClientLabel(String(row.client_name || "").trim())
     const company = shortCompanyName(String(row.company_name || "").trim())
     return [{
@@ -111,6 +112,7 @@ export async function loadCfmmcCompareSeries(
   from: string,
   to: string,
 ): Promise<{ fundName: string; company: string; series: CfmmcComparePoint[] }> {
+  if (isStoppedCfmmcAccount(accountNo)) return { fundName: "", company: "", series: [] }
   const params: unknown[] = [accountNo]
   const filters = [`TRIM(account_no::text) = $1`]
   if (to) {

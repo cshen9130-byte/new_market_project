@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server"
+import { parseMomBookId } from "@/lib/ma/mom-book"
 import { findStaleCache, readCache, writeCache } from "@/lib/server/mom-cache-key"
+import { momBookAlsRun } from "@/lib/server/mom-sub-account"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -15,6 +17,11 @@ const cacheHeaders = {
 
 export async function GET(req: Request) {
   const url = new URL(req.url)
+  const bookParsed = parseMomBookId(url.searchParams.get("book") ?? req.headers.get("x-mom-book"))
+  if (bookParsed === false) {
+    return NextResponse.json({ ok: false, error: "无效产品" }, { status: 400 })
+  }
+  const fileKey = bookParsed ? `${FILE_KEY}_book=${bookParsed}` : FILE_KEY
   const nocache = url.searchParams.get("nocache") === "1"
   const raw = url.searchParams.get("date")?.trim() || null
   if (raw && !/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
@@ -26,16 +33,18 @@ export async function GET(req: Request) {
   // page on 2026-11-19 after the evening job deleted the current snapshot.
   const cacheable = !raw
   if (cacheable && !nocache) {
-    const cached = readCache(FILE_KEY)
+    const cached = readCache(fileKey)
     if (cached) {
       return NextResponse.json(cached, { headers: cacheHeaders })
     }
   }
   try {
     const { loadQuantPositionExposure } = await import("@/lib/server/quant-position-snapshot")
-    const exposure = await loadQuantPositionExposure(raw)
+    const exposure = bookParsed
+      ? await momBookAlsRun(bookParsed, () => loadQuantPositionExposure(raw))
+      : await loadQuantPositionExposure(raw)
     const body = { ok: true, ...exposure }
-    if (cacheable) writeCache(FILE_KEY, body)
+    if (cacheable) writeCache(fileKey, body)
     return NextResponse.json(body, { headers: { "X-Mom-Cache": "miss" } })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
@@ -53,7 +62,7 @@ export async function GET(req: Request) {
     }
     console.error("[quant-positions]", err)
     if (cacheable && !nocache) {
-      const stale = findStaleCache("mom", QUANT_POSITIONS_CACHE_KEY, "", "")
+      const stale = findStaleCache("mom", QUANT_POSITIONS_CACHE_KEY, bookParsed ? `_book=${bookParsed}` : "", "")
       if (stale) {
         return NextResponse.json(stale.data, { headers: { ...cacheHeaders, "X-Mom-Cache": "stale" } })
       }

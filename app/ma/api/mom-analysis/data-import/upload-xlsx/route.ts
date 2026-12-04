@@ -1,7 +1,7 @@
 import fs from "fs"
 import path from "path"
 import { NextResponse } from "next/server"
-import { isExcludedMomWorkbookName } from "@/lib/server/mom-data-standardize-names"
+import { getMomRcDataBaseDir, isExcludedMomWorkbookName } from "@/lib/server/mom-data-standardize-names"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -48,6 +48,7 @@ export async function POST(request: Request) {
     const savedFiles: string[] = []
     const errors: string[] = []
     const skippedNames: string[] = (invalid as File[]).map((f) => f.name)
+    let savedRc = 0
 
     for (const file of xlsxFiles) {
       try {
@@ -58,14 +59,19 @@ export async function POST(request: Request) {
           errors.push(`跳过非法文件名: ${file.name}`)
           continue
         }
-        if (isExcludedMomWorkbookName(safeName)) {
-          skippedNames.push(safeName)
+        const destRoot = isExcludedMomWorkbookName(safeName) ? getMomRcDataBaseDir() : BASE_DIR
+        const destDir = path.resolve(destRoot, safeFolderName)
+        const resolvedRoot = path.resolve(destRoot)
+        if (destDir !== resolvedRoot && !destDir.startsWith(resolvedRoot + path.sep)) {
+          errors.push(`非法路径: ${file.name}`)
           continue
         }
-        const targetPath = path.join(targetDir, safeName)
+        fs.mkdirSync(destDir, { recursive: true })
+        const targetPath = path.join(destDir, safeName)
         const buffer = Buffer.from(await file.arrayBuffer())
         fs.writeFileSync(targetPath, buffer)
         savedFiles.push(safeName)
+        if (destRoot !== BASE_DIR) savedRc += 1
       } catch (e) {
         errors.push(`${file.name}: ${e instanceof Error ? e.message : "写入失败"}`)
       }
@@ -75,8 +81,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "所有文件写入失败。", errors }, { status: 500 })
     }
 
+    const message = savedRc > 0
+      ? `成功保存 ${savedFiles.length} 个文件，其中 ${savedRc} 个 rc 文件已放入如川目录。`
+      : `成功保存 ${savedFiles.length} 个文件到 ${safeFolderName}。`
+
     return NextResponse.json({
-      message: `成功保存 ${savedFiles.length} 个文件到 ${safeFolderName}。`,
+      message,
       savedFiles,
       folder: safeFolderName,
       errors,

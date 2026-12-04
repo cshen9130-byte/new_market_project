@@ -5,6 +5,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   applyMomSubAccountSql,
+  momBookAlsRun,
   momSubAccountAlsRun,
   parseMomSubAccountParam,
   scopeMomAccountQuery,
@@ -70,4 +71,22 @@ test("scopeMomAccountQuery is a no-op unless a sub-account is selected", () => {
   const scoped = momSubAccountAlsRun("319", () => scopeMomAccountQuery(sql))
   assert.match(scoped.sql, /public\.mom_daily_reports/)
   assert.deepEqual(scoped.params, ["319"])
+  assert.doesNotMatch(scoped.sql, /left\(btrim/i)
+})
+
+test("a product book keeps accounts that start with that prefix", () => {
+  const sql = `SELECT 1 FROM mom_daily_reports d JOIN mom_trade_details t ON t.account = d."账户"`
+  const out = momBookAlsRun("rc", () => scopeMomAccountQuery(sql, ["AU"]))
+  assert.match(out.sql, /lower\(left\(btrim\("账户"::text\), 2\)\) = \$2/)
+  assert.match(out.sql, /lower\(left\(btrim\(account::text\), 2\)\) = \$2/)
+  assert.deepEqual(out.params, ["AU", "rc"])
+  assert.doesNotMatch(out.sql, /REGEXP_REPLACE/)
+})
+
+test("book and sub-account filters share one wrap", () => {
+  const sql = `SELECT 1 FROM mom_daily_reports`
+  const out = momBookAlsRun("rx", () => momSubAccountAlsRun("311", () => scopeMomAccountQuery(sql)))
+  assert.match(out.sql, /REGEXP_REPLACE/)
+  assert.match(out.sql, /lower\(left\(btrim\("账户"::text\), 2\)\) = \$2/)
+  assert.deepEqual(out.params, ["311", "rx"])
 })

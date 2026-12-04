@@ -1,20 +1,20 @@
 import fs from "fs"
 import path from "path"
 import { NextResponse } from "next/server"
+import { isInsideMomImportDir, resolveMomImportDir } from "@/lib/server/mom-data-standardize-names"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-const BASE_DIR = process.env.MOM_DATA_DIR ?? path.join(process.cwd(), "..", "mom_data", "03.投顾逐日")
-
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url)
   const folderParam = searchParams.get("folder")
+  const { dir: BASE_DIR, label } = resolveMomImportDir(searchParams.get("root"))
 
   try {
     if (!fs.existsSync(BASE_DIR)) {
       if (folderParam) {
-        return NextResponse.json({ error: "目录不存在: mom_data/03.投顾逐日" }, { status: 404 })
+        return NextResponse.json({ error: `目录不存在: mom_data/${label}` }, { status: 404 })
       }
       return NextResponse.json({ folders: [], total: 0, missing: true })
     }
@@ -22,8 +22,7 @@ export async function GET(request: Request) {
     if (folderParam) {
       // List files inside a specific day folder
       const folderPath = path.join(BASE_DIR, folderParam)
-      // Safety: ensure folderPath stays within BASE_DIR
-      if (!folderPath.startsWith(BASE_DIR)) {
+      if (!isInsideMomImportDir(folderPath, BASE_DIR)) {
         return NextResponse.json({ error: "非法路径" }, { status: 400 })
       }
       if (!fs.existsSync(folderPath) || !fs.statSync(folderPath).isDirectory()) {

@@ -2,7 +2,8 @@ import { NextResponse } from "next/server"
 import { query } from "@/lib/db"
 import { withMomCache } from "@/lib/server/mom-cache"
 import { momNhciFreshnessToken } from "@/lib/server/mom-nhci-freshness"
-import { getMomSubAccountId } from "@/lib/server/mom-sub-account"
+import { momBookUsesMotherFundNav } from "@/lib/ma/mom-book"
+import { getMomBookPrefix, getMomSubAccountId } from "@/lib/server/mom-sub-account"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -163,7 +164,8 @@ async function scopedSubAccountNav(req: Request) {
 }
 
 async function _GET(req: Request) {
-  if (getMomSubAccountId()) return scopedSubAccountNav(req)
+  // 如川套利 has no 荣熙恒盈 subscription book. Its NAV is the rc accounts' own equity.
+  if (getMomSubAccountId() || !momBookUsesMotherFundNav(getMomBookPrefix())) return scopedSubAccountNav(req)
   try {
     const { searchParams } = new URL(req.url)
     const productCode = searchParams.get("product_code") || null

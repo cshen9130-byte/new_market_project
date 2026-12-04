@@ -18,6 +18,7 @@
  */
 
 import { query } from "@/lib/db"
+import { getMomBookPrefix } from "@/lib/server/mom-sub-account"
 import { getRiskSource } from "@/lib/server/risk-data-source"
 
 /** Coalesce the parallel chart requests on one page load. Short enough that a refresh after ETL sees the new date. */
@@ -46,6 +47,10 @@ export type MomNhciAsOf = {
   nanhuaNhciAsOf: string | null
   /** Max usable close in raw_nhci_daily (legacy / quant-vs-subjective). */
   rawNhciAsOf: string | null
+}
+
+function asOfCacheKey(): string {
+  return `${getRiskSource()}|${getMomBookPrefix() ?? ""}`
 }
 
 function isoDate(v: unknown): string | null {
@@ -144,11 +149,11 @@ async function loadMomNhciAsOfUncached(): Promise<MomNhciAsOf> {
 }
 
 export async function loadMomNhciAsOf(opts?: { bypassCache?: boolean }): Promise<MomNhciAsOf> {
+  const source = asOfCacheKey()
   if (opts?.bypassCache) {
-    asOfCache.delete(getRiskSource())
+    asOfCache.delete(source)
     return loadMomNhciAsOfUncached()
   }
-  const source = getRiskSource()
   const hit = asOfCache.get(source)
   if (hit && Date.now() - hit.at < ASOF_TTL_MS) return hit.value
   const value = loadMomNhciAsOfUncached().catch((err) => {

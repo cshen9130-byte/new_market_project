@@ -82,7 +82,11 @@ function buildRoutesToWarm() {
 
 export async function GET(req: Request) {
   const origin = new URL(req.url).origin
-  const routesToWarm = buildRoutesToWarm()
+  const baseRoutes = buildRoutesToWarm()
+  // Keep the unfiltered warm, and also warm 荣熙恒盈2号. The report page sends book=rx.
+  // 如川套利 (book=rc) is computed the first time that product is opened.
+  const booked = baseRoutes.map((route) => `${route}${route.includes("?") ? "&" : "?"}book=rx`)
+  const routesToWarm = [...booked, ...baseRoutes]
   const results: { route: string; ok: boolean; ms: number }[] = []
 
   for (const route of routesToWarm) {

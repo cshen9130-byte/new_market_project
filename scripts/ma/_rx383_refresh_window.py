@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Refresh RX383 inputs through 9 Nov, then rebuild the strategy note.
+"""Refresh RX383 inputs through the report end, then rebuild the strategy note.
 
 Skips the standalone 深挖 / 卖哪些品种 / 开平仓时点 Word files.
 """

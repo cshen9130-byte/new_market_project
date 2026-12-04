@@ -15,6 +15,7 @@ import {
   aggregateEquityByDate,
   compoundAccountRiskNav,
 } from "@/lib/server/account-risk-nav"
+import { isStoppedCfmmcAccount } from "@/lib/server/account-risk-import"
 import { momDataErr, momDataOk, type MomDataEnvelope } from "@/lib/server/mom-data-api"
 
 const ACCOUNT_OK = `
@@ -383,6 +384,7 @@ export async function handleAccountRiskExport(
 ): Promise<MomDataEnvelope<unknown> | AccountRiskBinaryResult> {
   const account = accountCode(record.account)
   if (!account) return momDataErr(1, "account is required")
+  if (isStoppedCfmmcAccount(account)) return momDataErr(2, "account not found")
   const start = record.start_date ? isoDate(record.start_date) : null
   const end = record.end_date ? isoDate(record.end_date) : null
   if (record.start_date && !start) return momDataErr(1, "start_date must be YYYY-MM-DD")
@@ -568,6 +570,7 @@ export async function streamAccountRiskSheetCsv(
   if (!sheet) return momDataErr(1, `unknown sheet: ${sheetId}`)
   const account = accountCode(record.account)
   if (!account) return momDataErr(1, "account is required")
+  if (isStoppedCfmmcAccount(account)) return momDataErr(2, "account not found")
   const start = record.start_date ? isoDate(record.start_date) : null
   const end = record.end_date ? isoDate(record.end_date) : null
   if (record.start_date && !start) return momDataErr(1, "start_date must be YYYY-MM-DD")

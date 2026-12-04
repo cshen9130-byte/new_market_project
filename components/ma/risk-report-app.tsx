@@ -10,7 +10,9 @@ import ReactECharts from "echarts-for-react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { holdingPortfolioCorrelations } from "@/lib/ma/holding-portfolio-corr"
-import { getActiveCfmmcAccount, getActiveMomSubAccount, setActiveMomSubAccount, useRiskSourceFetch, type RiskReportVariant } from "@/lib/ma/risk-report-source"
+import { DEFAULT_MOM_BOOK, momBookName, parseMomBookId, type MomBookId } from "@/lib/ma/mom-book"
+import { getActiveCfmmcAccount, getActiveMomBook, getActiveMomSubAccount, setActiveMomBook, setActiveMomSubAccount, useRiskSourceFetch, type RiskReportVariant } from "@/lib/ma/risk-report-source"
+import { MomBookSwitcher } from "@/components/ma/mom-book-switcher"
 import { AccountRiskAccountSwitcher, IDLE_CFMMC_SCOPE, IDLE_MOM_SUB_SCOPE, MomSubAccountSwitcher, useCfmmcAccountScope, useMomSubAccountScope, type CfmmcAccountScope, type MomSubAccountScope } from "@/components/ma/account-risk-account-switcher"
 import { AccountRiskProfileButton } from "@/components/ma/account-risk-profile-button"
 import { HelpBriefingMomSignals } from "@/components/ma/quant-vs-subjective-help"
@@ -58,7 +60,7 @@ const jsonResponseCache = new Map<string, unknown>()
 const inflightJsonRequests = new Map<string, Promise<unknown>>()
 
 function fetchJsonCached(url: string): Promise<any> {
-  const cacheKey = `${url}#${getActiveCfmmcAccount()}#${getActiveMomSubAccount()}`
+  const cacheKey = `${url}#${getActiveCfmmcAccount()}#${getActiveMomSubAccount()}#${getActiveMomBook()}`
   if (jsonResponseCache.has(cacheKey)) {
     return Promise.resolve(jsonResponseCache.get(cacheKey))
   }
@@ -7502,8 +7504,21 @@ function RiskReportAppCore({
 }) {
   useRiskSourceFetch(variant)
   const isAccount = variant === "account"
+  const [momBook, setMomBook] = useState<MomBookId>(() => {
+    if (typeof window === "undefined") return DEFAULT_MOM_BOOK
+    const fromUrl = parseMomBookId(new URLSearchParams(window.location.search).get("book"))
+    if (fromUrl) return fromUrl
+    try {
+      const saved = parseMomBookId(sessionStorage.getItem("mom-risk-book"))
+      if (saved) return saved
+    } catch { /* ignore */ }
+    return DEFAULT_MOM_BOOK
+  })
   if (typeof window !== "undefined" && isAccount) {
     setActiveMomSubAccount(momScope.selected)
+  }
+  if (typeof window !== "undefined" && !isAccount) {
+    setActiveMomBook(momBook)
   }
   const isAllAccountsOverview = isAccount && !momScope.selected && cfmmcScope.selected === "all"
   const briefingName = isAccount ? "单账户简报" : "MOM 简报"
@@ -7576,7 +7591,19 @@ function RiskReportAppCore({
   })()
   const accountScopeKey = isAccount
     ? (momScope.selected ? `mom:${momScope.selected}` : (cfmmcScope.selected || "all"))
-    : "mom"
+    : `mom:${momBook}`
+  const onMomBookChange = (value: MomBookId) => {
+    setActiveMomBook(value)
+    setMomBook(value)
+    jsonResponseCache.clear()
+    inflightJsonRequests.clear()
+    try { sessionStorage.setItem("mom-risk-book", value) } catch { /* ignore */ }
+    try {
+      const url = new URL(window.location.href)
+      url.searchParams.set("book", value)
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash)
+    } catch { /* ignore */ }
+  }
   const onCfmmcChange = (value: string) => {
     if (momScope.selected) momScope.clear()
     cfmmcScope.onChange(value)
@@ -7631,7 +7658,7 @@ function RiskReportAppCore({
   }, [isAccount, accountScopeKey, momScope.selected])
 
   const briefingAccountTitle = (() => {
-    if (!isAccount) return "MOM"
+    if (!isAccount) return momBookName(momBook)
     if (momScope.selected) return momScope.selected
     if (briefingProductName) return briefingProductName
     if (!cfmmcScope.selected || cfmmcScope.selected === "all") return "全部账户"
@@ -7655,7 +7682,7 @@ function RiskReportAppCore({
         .filter(Boolean)
         .join("-")
         .replace(/[\\/:*?"<>|]/g, "_")
-    : "MOM风控简报"
+    : `${momBookName(momBook)}风控简报`
 
   // Scale the A4 sheet to fit the container using CSS transform (not zoom).
   // transform correctly updates getBoundingClientRect() on all browsers incl. iOS Safari,
@@ -9254,6 +9281,9 @@ html[data-mom-embed="1"] #mom-briefing-printable {
       <aside className={cn("w-44 shrink-0 border-r bg-card flex flex-col", (activeTab === "briefing" || isEmbed) && "hidden")}>
         <div className="p-4 border-b space-y-2">
           <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{reportTitle}</p>
+          {!isAccount && (
+            <MomBookSwitcher value={momBook} onChange={onMomBookChange} />
+          )}
           {isAccount && (
             <>
               <AccountRiskAccountSwitcher
@@ -9429,6 +9459,9 @@ html[data-mom-embed="1"] #mom-briefing-printable {
         {!isEmbed && (
         <div id="section-top" className="flex items-end justify-between gap-4 pt-6 mb-4">
           <h1 className="text-2xl font-semibold tracking-tight">{activeItem.name}</h1>
+          {!isAccount && (
+            <MomBookSwitcher value={momBook} onChange={onMomBookChange} compact />
+          )}
           {isAccount && (cfmmcScope.accounts.length > 0 || momScope.accounts.length > 0) && (
             <div className="flex items-center gap-2 min-w-0">
               {cfmmcScope.accounts.length > 0 && (

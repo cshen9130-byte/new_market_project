@@ -1,15 +1,15 @@
 import fs from "fs"
 import path from "path"
+import { isInsideMomImportDir, resolveMomImportDir } from "@/lib/server/mom-data-standardize-names"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
-
-const BASE_DIR = process.env.MOM_DATA_DIR ?? path.join(process.cwd(), "..", "mom_data", "03.投顾逐日")
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url)
   const folder = searchParams.get("folder") ?? ""
   const file = searchParams.get("file") ?? ""
+  const { dir: BASE_DIR } = resolveMomImportDir(searchParams.get("root"))
 
   if (!folder || !file) {
     return new Response("缺少 folder 或 file 参数", { status: 400 })
@@ -17,8 +17,7 @@ export async function GET(request: Request) {
 
   const filePath = path.resolve(BASE_DIR, folder, file)
 
-  // Path traversal guard
-  if (!filePath.startsWith(path.resolve(BASE_DIR))) {
+  if (!isInsideMomImportDir(filePath, BASE_DIR)) {
     return new Response("非法路径", { status: 403 })
   }
 

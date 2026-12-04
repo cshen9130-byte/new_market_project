@@ -29,6 +29,8 @@ import {
   isWeakShortFee,
   isWeakTemporaryOpen,
   isWeakOpenDay,
+  hasDistinctClassManageRates,
+  shouldUpgradeFeeManage,
   shouldUpgradeFeePay,
   shouldUpgradeFeeRedeem,
   shouldUpgradeFormula,
@@ -514,6 +516,17 @@ function attachFormulaConfig(
   body.fee_pay_formula_config = next
 }
 
+/** A single stored percent is misleading once the description lists different class rates. */
+function clearCollapsedManageRate(
+  body: FundElementWriteBody,
+  extracted: ExtractedFundElements,
+) {
+  const written = typeof body.fee_manage === "string" ? body.fee_manage.trim() : ""
+  const manageText = written || textField(extracted, "fee_manage")
+  if (!hasDistinctClassManageRates(manageText)) return
+  body.fee_manage_rate = null
+}
+
 /** Build a PATCH-style body that only fills currently empty destination fields. */
 export function buildFillEmptyWriteBody(
   beian_hao: string,
@@ -550,7 +563,20 @@ export function buildFillEmptyWriteBody(
         typeof current?.open_day === "string" ? current.open_day : null,
         next,
       )
-    if (!currentNeedsFill(key, current) && !upgradeRedeem && !upgradePay && !upgradeFormula && !upgradeOpen) continue
+    const upgradeManage =
+      key === "fee_manage"
+      && shouldUpgradeFeeManage(
+        typeof current?.fee_manage === "string" ? current.fee_manage : null,
+        next,
+      )
+    if (
+      !currentNeedsFill(key, current)
+      && !upgradeRedeem
+      && !upgradePay
+      && !upgradeFormula
+      && !upgradeOpen
+      && !upgradeManage
+    ) continue
     if (next) {
       body[key] = next
       continue
@@ -571,6 +597,7 @@ export function buildFillEmptyWriteBody(
     }
   }
   attachFormulaConfig(body, extracted, current, "fill-empty")
+  clearCollapsedManageRate(body, extracted)
   return Object.keys(body).length > 1 ? body : null
 }
 
@@ -792,7 +819,7 @@ function mergeAmendmentIntoCurrent(
   return out
 }
 
-function buildOverwriteNonEmptyWriteBody(
+export function buildOverwriteNonEmptyWriteBody(
   beian_hao: string,
   extracted: ExtractedFundElements,
   skipKeys: Array<keyof ExtractedFundElements>,
@@ -807,6 +834,7 @@ function buildOverwriteNonEmptyWriteBody(
     body[key] = next
   }
   attachFormulaConfig(body, extracted, null, "overwrite")
+  clearCollapsedManageRate(body, extracted)
   return Object.keys(body).length > 1 ? body : null
 }
 

@@ -2,6 +2,7 @@ import { publicQuery, query } from "@/lib/db"
 import { listStaticFundMomLinks } from "@/lib/ma/fund-mom-account-map"
 import type { MomUnderlyingKind, MomUnderlyingLinkSource, MomUnderlyingRow } from "@/lib/ma/mom-underlying"
 import { ensureFundMomAccountTable } from "@/lib/server/ops-fund-mom-accounts"
+import { isStoppedCfmmcAccount } from "@/lib/server/account-risk-import"
 import { listFundSingleAccounts } from "@/lib/server/ops-fund-single-accounts"
 
 export type { MomUnderlyingKind, MomUnderlyingRow }
@@ -126,7 +127,7 @@ async function loadCfmmcBooks(): Promise<Map<string, { company: string | null; e
   const map = new Map<string, { company: string | null; equity: string | null; date: string | null }>()
   for (const row of res.rows as Array<{ account_no: string; company_name: string | null; equity: string | null; trade_date: string | null }>) {
     const account = clean(row.account_no)
-    if (!account) continue
+    if (!account || isStoppedCfmmcAccount(account)) continue
     map.set(account, {
       company: shortCompany(row.company_name),
       equity: numText(row.equity),
@@ -145,7 +146,7 @@ async function loadAccountSeeds(): Promise<Seed[]> {
   for (const row of explicit) {
     const account = clean(row.account_no)
     const beian = clean(row.beian_hao).toUpperCase()
-    if (!account || !beian) continue
+    if (!account || !beian || isStoppedCfmmcAccount(account)) continue
     const book = books.get(account)
     const note = clean(row.note) || null
     byAccount.set(account, {

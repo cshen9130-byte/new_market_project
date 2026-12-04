@@ -32,15 +32,58 @@ function fundColor(index: number): string {
   return `hsl(${hue} 52% 40%)`
 }
 
-function formatTip(params: { seriesName?: string; value?: unknown }): string {
-  const value = params.value
-  if (!Array.isArray(value)) return params.seriesName ?? ""
-  if (value.length >= 4 && typeof value[3] === "string") {
-    return `${params.seriesName ?? ""}<br/>${value[0]} 至 ${value[2]}　${value[3]}`
+type AxisTipRow = {
+  seriesName?: string
+  marker?: string
+  value?: unknown
+  axisValue?: string | number
+  axisValueLabel?: string
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[char] ?? char)
+}
+
+function tipLevel(value: unknown): number | null {
+  const level = Array.isArray(value) ? value[1] : value
+  return typeof level === "number" && Number.isFinite(level) ? level : null
+}
+
+function tipDate(row: AxisTipRow): string {
+  const raw = Array.isArray(row.value) ? row.value[0] : (row.axisValueLabel ?? row.axisValue)
+  if (typeof raw === "string") {
+    const match = raw.match(/\d{4}-\d{2}-\d{2}/)
+    return match ? match[0] : raw.slice(0, 10)
   }
-  const level = value[1]
-  if (typeof level !== "number") return params.seriesName ?? ""
-  return `${params.seriesName ?? ""}<br/>${value[0]}　${level.toFixed(2)}`
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const date = new Date(raw)
+    const month = String(date.getMonth() + 1).padStart(2, "0")
+    const day = String(date.getDate()).padStart(2, "0")
+    return `${date.getFullYear()}-${month}-${day}`
+  }
+  return ""
+}
+
+function formatAxisTip(params: AxisTipRow | AxisTipRow[]): string {
+  const rows = (Array.isArray(params) ? params : [params]).filter((row) => row.seriesName)
+  const bars = rows.filter((row) => Array.isArray(row.value) && row.value.length >= 4 && typeof row.value[3] === "string")
+  if (bars.length && bars.length === rows.length) {
+    return bars
+      .map((row) => {
+        const value = row.value as [string, number, string, string]
+        return `${row.marker ?? ""}${escapeHtml(row.seriesName ?? "")}<br/>${value[0]} 至 ${value[2]}　${value[3]}`
+      })
+      .join("<br/>")
+  }
+  const ranked = rows
+    .flatMap((row) => {
+      const level = tipLevel(row.value)
+      return level == null ? [] : [{ name: row.seriesName ?? "", marker: row.marker ?? "", level }]
+    })
+    .sort((a, b) => b.level - a.level || a.name.localeCompare(b.name, "zh"))
+  const lines = [tipDate(rows[0] ?? {})]
+  for (const item of ranked) lines.push(`${item.marker}${escapeHtml(item.name)}　${item.level.toFixed(2)}`)
+  return lines.filter(Boolean).join("<br/>")
 }
 
 function pct(value: number): string {
@@ -115,7 +158,7 @@ export function DabanHotThemesChart() {
             {THEME_TIER_NOTE}
             {mode === "average"
               ? `打板是周频等权，当周连续有净值的产品不足 8 只时该周收益记 0。样本 ${data.fundCount} 只。`
-              : `每条线是一只打板产品的周频累计净值，从它第一次有净值的那周起归一为 1。缺净值的周把线断开。共 ${data.funds?.length ?? 0} 只。悬停可看产品名。中证1000仍是虚线。`}
+              : `每条线是一只打板产品的周频累计净值，从它第一次有净值的那周起归一为 1。缺净值的周把线断开。共 ${data.funds?.length ?? 0} 只。悬停按净值从高到低列出产品名。中证1000仍是虚线。`}
           </p>
           {data.themes
             .filter((theme) => theme.tier === "absolute" && theme.detail)
@@ -166,10 +209,9 @@ function fundLineSeries(data: DabanHotThemesPayload) {
         connectNulls: false,
         z: 2,
         data: fund.levels.map((level, i) => [dates[i], level]),
-        lineStyle: { color, width: 1, opacity: 0.72 },
+        lineStyle: { color, width: 1, opacity: 0.85 },
         itemStyle: { color },
-        emphasis: { focus: "series" as const, lineStyle: { width: 2.4, opacity: 1 } },
-        blur: { lineStyle: { opacity: 0.08 } },
+        emphasis: { focus: "none" as const, lineStyle: { width: 1.6, opacity: 1 } },
       },
     ]
   })
@@ -252,10 +294,14 @@ function buildOption(data: DabanHotThemesPayload, mode: LineMode) {
       { left: 118, right: 56, top: LINE_TOP, height: LINE_HEIGHT },
       { left: 118, right: 56, top: THEME_TOP, bottom: CHART_BOTTOM },
     ],
-    tooltip:
-      mode === "funds"
-        ? { trigger: "item", confine: true, formatter: formatTip }
-        : { trigger: "axis", axisPointer: { type: "line" } },
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "line" },
+      confine: true,
+      enterable: true,
+      extraCssText: "max-height: 320px; overflow-y: auto;",
+      formatter: formatAxisTip,
+    },
     xAxis: [
       {
         type: "time",
@@ -309,7 +355,7 @@ function buildOption(data: DabanHotThemesPayload, mode: LineMode) {
         data: data.line.flatMap((point) => (point.indexLevel == null ? [] : [[point.date, Number(point.indexLevel.toFixed(4))]])),
         lineStyle: { color: INDEX, width: 1.5, type: "dashed" },
         itemStyle: { color: INDEX },
-        blur: { lineStyle: { opacity: 1, color: INDEX, width: 1.5, type: "dashed" } },
+        emphasis: { focus: "none" as const },
         endLabel: {
           show: true,
           formatter: (params: { value: [string, number] }) => Number(params.value[1]).toFixed(2),

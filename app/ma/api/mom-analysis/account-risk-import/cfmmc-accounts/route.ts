@@ -50,7 +50,7 @@ export async function PUT(req: NextRequest) {
       userId: body.userId,
       password: body.password,
       enabled: body.enabled,
-      status: body.status === "paused" || body.status === "active" ? body.status : undefined,
+      status: body.status === "paused" || body.status === "stopped" || body.status === "active" ? body.status : undefined,
     })
     if (account.previousLabel && account.previousLabel !== account.label) {
       const { syncAccountRiskDirectNavDisplayNamesForAccount } = await import(

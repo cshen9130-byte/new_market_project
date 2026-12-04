@@ -23,10 +23,18 @@ import {
   isWeakOpenDay,
   isWeakRiskLevel,
   isWeakShortFee,
+  shouldUpgradeFeeManage,
+  shouldUpgradeFeePay,
+  shouldUpgradeFeeRedeem,
+  shouldUpgradeFormula,
   shouldUpgradeOpenDay,
   summarizeFeeManageDesc,
   summarizeFeePayDesc,
 } from "../../lib/server/fund-contract-element-keywords.ts"
+import {
+  buildFillEmptyWriteBody,
+  buildOverwriteNonEmptyWriteBody,
+} from "../../lib/server/fund-elements-write.ts"
 import { formatTemporaryOpen } from "../../lib/ma/fund-elements-extra.ts"
 import {
   combinePerfFeeText,
@@ -447,6 +455,29 @@ const zhongliang19 = `
 年管理费率 0% 1% 1%
 `
 assert.equal(extractFeeRedeemFromText(zhongliang19), "持有不足90天赎回费1%，满90天0%。")
+const laixiRedeem = `
+2、赎回费率
+本基金赎回采用差异化赎回费率：A类份额投资者所赎回份额持有时间小于91天的为0.3%;大于等于91天的为0.00%;；B类份额投资者所赎回份额持有时间小于91天的为0.05%;大于等于91天的为0.00%;C类份额投资者所赎回份额持有时间小于91天的为0.3%;大于等于91天的为0.00%。
+本基金全体份额持有人申请赎回所持有的基金份额，致使本基金所有基金份额被赎回，且无在途申购申请的，按照本合同的约定，本基金应进入清算程序，此情况下按照清算处理，不收取赎回费。
+`
+assert.equal(
+  extractFeeRedeemFromText(laixiRedeem),
+  "A类持有不足91天赎回费0.3%，满91天0%；B类持有不足91天赎回费0.05%，满91天0%；C类持有不足91天赎回费0.3%，满91天0%。",
+)
+const laixiPlan = planShareClassesFromText(laixiRedeem)
+assert.equal(laixiPlan.shareClassOverrides.A?.fee_redeem, "持有不足91天赎回费0.3%，满91天0%。")
+assert.equal(laixiPlan.shareClassOverrides.B?.fee_redeem, "持有不足91天赎回费0.05%，满91天0%。")
+assert.equal(laixiPlan.shareClassOverrides.C?.fee_redeem, "持有不足91天赎回费0.3%，满91天0%。")
+const laixiFilled = fillMissingElementsFromKeywords(laixiRedeem, { fee_redeem: "0%" })
+assert.equal(laixiFilled.fee_redeem, extractFeeRedeemFromText(laixiRedeem))
+assert.ok(shouldUpgradeFeeRedeem(
+  "持有不足91天赎回费0.3%，满91天0%。",
+  laixiFilled.fee_redeem,
+))
+const laixiRedeemFromOneClass = fillMissingElementsFromKeywords(laixiRedeem, {
+  fee_redeem: "持有不足91天赎回费0.3%，满91天0%。",
+})
+assert.equal(laixiRedeemFromOneClass.fee_redeem, extractFeeRedeemFromText(laixiRedeem))
 assert.equal(extractFeeRedeemFromText("本基金的赎回费率为0%。不收取其他费用。"), "0%")
 assert.equal(
   extractFeeRedeemFromText("本基金持有期限低于90天（不含）的赎回费率为0.5%，基金份额持有期在90天及以上的赎回费率为0%。"),
@@ -707,6 +738,118 @@ const purchaseAmountTiers = `
 300万以上 0%
 `
 assert.equal(extractFeePurchaseFromText(purchaseAmountTiers), "100万元以下1%，100万-300万元0.5%，300万元及以上0%。")
+
+const laixiPerf = `
+本基金B类份额不收取业绩报酬；
+本基金A和C类份额业绩报酬采取以下计提方式：
+R=（Tn- T0）/ T1 ×365/ T ×100%
+A 类份额：当收益率在3.5%之内时，不计提;当收益率大于3.5%时，超出部分计提比例为 32%，即 E=K*（R-【3.5】%）* T/365 * 【32】%；
+C 类份额：当收益率在3.5%之内时，不计提;当收益率大于3.5%时，超出部分计提比例为 40%，即 E=K*（R-【3.5】%）* T/365 * 【40】%。
+`
+assert.equal(
+  summarizeFeePayDesc(laixiPerf),
+  "按业绩基准计提，A类计提基准年化3.5%，计提比例32%；B类不收取；C类计提基准年化3.5%，计提比例40%。",
+)
+const laixiPerfFormula = extractFeePayFormulaFromText(laixiPerf)
+assert.ok(laixiPerfFormula?.includes("【32】"), laixiPerfFormula)
+assert.ok(laixiPerfFormula?.includes("【40】"), laixiPerfFormula)
+assert.ok(laixiPerfFormula?.includes("B类不收取"), laixiPerfFormula)
+const laixiPerfFilled = fillMissingElementsFromKeywords(laixiPerf, {
+  fee_pay: "年化收益率超过1.8%以上部分，按30%比例提取。",
+  fee_pay_formula: "E=K* (R-【3.5】%) * T/365 * 【32】%; R= (Tn- T0) / T1 ×365/ T ×100%",
+})
+assert.equal(laixiPerfFilled.fee_pay, summarizeFeePayDesc(laixiPerf))
+assert.ok(laixiPerfFilled.fee_pay_formula?.includes("40%"), laixiPerfFilled.fee_pay_formula)
+assert.ok(shouldUpgradeFeePay("计提比例30%。", laixiPerfFilled.fee_pay))
+assert.ok(shouldUpgradeFeePay(
+  "A类计提比例30%；B类计提比例30%；C类计提比例30%。",
+  laixiPerfFilled.fee_pay,
+))
+assert.ok(shouldUpgradeFormula(
+  "E=K* (R-【3.5】%) * T/365 * 【32】%",
+  laixiPerfFilled.fee_pay_formula,
+))
+const laixiPerfCopied = fillMissingElementsFromKeywords(laixiPerf, {
+  fee_pay: "A类计提比例30%；B类计提比例30%；C类计提比例30%。",
+  fee_pay_formula: "E=K* (R-【3.5】%) * T/365 * 【32】%",
+})
+assert.equal(laixiPerfCopied.fee_pay, summarizeFeePayDesc(laixiPerf))
+assert.ok(laixiPerfCopied.fee_pay_formula?.includes("【40】"), laixiPerfCopied.fee_pay_formula)
+
+const laixiManage = `
+本基金 A类份额的管理费率为年费率 0.48%，按前一自然日 A类份额基金资产净值的年费率计提，自基金成立日起，每日计提，逐日累计。
+本基金 B类份额的管理费率为年费率 0.1%，按前一自然日 B类份额基金资产净值的年费率计提，自基金成立日起，每日计提，逐日累计。
+本基金 C类份额的管理费率为年费率 0.6%，按前一自然日 C类份额基金资产净值的年费率计提，自基金成立日起，每日计提，逐日累计。
+于每自然季结束后的十五个工作日之内，将管理费从基金财产中支付至私募基金管理人账户。
+`
+assert.equal(
+  summarizeFeeManageDesc(laixiManage),
+  "A类年管理费率0.48%；B类年管理费率0.1%；C类年管理费率0.6%，每日计提，按自然季度支付。",
+)
+const laixiManagePlan = planShareClassesFromText(laixiManage)
+assert.equal(laixiManagePlan.shareClassOverrides.A?.fee_manage_rate, "0.48%")
+assert.equal(laixiManagePlan.shareClassOverrides.B?.fee_manage_rate, "0.1%")
+assert.equal(laixiManagePlan.shareClassOverrides.C?.fee_manage_rate, "0.6%")
+const laixiManageFilled = fillMissingElementsFromKeywords(laixiManage, {
+  fee_manage: "年管理费率0.48%，每日计提。",
+  fee_manage_rate: "0.48%",
+})
+assert.equal(laixiManageFilled.fee_manage, summarizeFeeManageDesc(laixiManage))
+assert.equal(laixiManageFilled.fee_manage_rate, null)
+assert.equal(summarizeManageFee(laixiManageFilled.fee_manage, laixiManageFilled.fee_manage_rate), "A0.48%/B0.1%/C0.6%")
+assert.ok(shouldUpgradeFeeManage(
+  "年管理费率0.48%，每日计提。",
+  laixiManageFilled.fee_manage,
+))
+assert.ok(shouldUpgradeFeeManage(
+  "A类年管理费率0.48%；B类年管理费率0.48%；C类年管理费率0.48%。",
+  laixiManageFilled.fee_manage,
+))
+assert.equal(shouldUpgradeFeeManage(
+  laixiManageFilled.fee_manage,
+  "A类年管理费率1%；B类年管理费率0.5%。",
+), false)
+const laixiManageCopied = fillMissingElementsFromKeywords(laixiManage, {
+  fee_manage: "A类年管理费率0.48%；B类年管理费率0.48%；C类年管理费率0.48%，每日计提。",
+  fee_manage_rate: "0.48%",
+})
+assert.equal(laixiManageCopied.fee_manage, summarizeFeeManageDesc(laixiManage))
+assert.equal(laixiManageCopied.fee_manage_rate, null)
+
+const classManage = laixiManageFilled.fee_manage
+const classPay = laixiPerfFilled.fee_pay
+const classFormula = laixiPerfFilled.fee_pay_formula
+const classRedeem = extractFeeRedeemFromText(laixiRedeem)
+const stored = {
+  fee_redeem: "0%",
+  fee_manage: "年管理费率0.48%，每日计提。",
+  fee_manage_rate: "0.48%",
+  fee_pay: "年化收益率超过1.8%以上部分，按30%比例提取。",
+  fee_pay_formula: "E=K* (R-【3.5】%) * T/365 * 【32】%",
+}
+const fetched = {
+  fee_redeem: classRedeem,
+  fee_manage: classManage,
+  fee_manage_rate: null,
+  fee_pay: classPay,
+  fee_pay_formula: classFormula,
+}
+const filledBody = buildFillEmptyWriteBody("SGH169", fetched, stored)
+assert.equal(filledBody.fee_redeem, classRedeem)
+assert.equal(filledBody.fee_manage, classManage)
+assert.equal(filledBody.fee_manage_rate, null)
+assert.equal(filledBody.fee_pay, classPay)
+assert.equal(filledBody.fee_pay_formula, classFormula)
+const overwriteBody = buildOverwriteNonEmptyWriteBody("SGH169", fetched, [])
+assert.equal(overwriteBody.fee_manage, classManage)
+assert.equal(overwriteBody.fee_manage_rate, null)
+assert.equal(overwriteBody.fee_pay, classPay)
+const shareBody = buildOverwriteNonEmptyWriteBody("SGH169B", {
+  ...fetched,
+  fee_manage: "年管理费率0.1%，每日计提，按自然季度支付。",
+  fee_manage_rate: "0.1%",
+}, [])
+assert.equal(shareBody.fee_manage_rate, "0.1%")
 
 const jundanManage = "本基金A 类份额的年管理费率R 为1%，B 类份额的年管理费率R 为0.5%。每日计提，按季支付。"
 assert.ok(summarizeFeeManageDesc(jundanManage)?.includes("A类"), summarizeFeeManageDesc(jundanManage))

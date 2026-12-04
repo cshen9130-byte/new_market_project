@@ -5,6 +5,30 @@ import ReactECharts from "echarts-for-react"
 import { RefreshCw } from "lucide-react"
 import { AccountOverviewTable } from "@/components/ma/account-overview-table"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { momBookName } from "@/lib/ma/mom-book"
+import { getActiveMomBook } from "@/lib/ma/risk-report-source"
+
+function readMomDraft(field: string, fallback: string): string {
+  if (typeof window === "undefined") return fallback
+  const book = getActiveMomBook()
+  try {
+    const scoped = localStorage.getItem(`pf_${field}_${book}`)
+    if (scoped != null && scoped.trim()) return scoped
+    if (book === "rx") {
+      const legacy = localStorage.getItem(`pf_${field}`)
+      if (legacy != null && legacy.trim()) return legacy
+    }
+  } catch { /* ignore */ }
+  return fallback
+}
+
+function writeMomDraft(field: string, value: string) {
+  const book = getActiveMomBook()
+  try {
+    localStorage.setItem(`pf_${field}_${book}`, value)
+    if (book === "rx") localStorage.setItem(`pf_${field}`, value)
+  } catch { /* ignore */ }
+}
 
 interface NavPoint {
   date: string
@@ -125,23 +149,23 @@ export default function ProductNavChart({ productCode, height = 360, navCurveOnl
   const [showBenchmark, setShowBenchmark] = useState(true)
   const [productName, setProductName] = useState(() => {
     if (variant === "account") return ""
-    return typeof window !== "undefined" ? localStorage.getItem("pf_productName") ?? "" : ""
+    return readMomDraft("productName", momBookName(getActiveMomBook()))
   })
   const [openDate, setOpenDate] = useState(() => {
     if (variant === "account") return ""
-    return typeof window !== "undefined" ? localStorage.getItem("pf_openDate") ?? "" : ""
+    return readMomDraft("openDate", "")
   })
   const [shareClass, setShareClass] = useState(() => {
     if (variant === "account") return ""
-    return typeof window !== "undefined" ? localStorage.getItem("pf_shareClass") ?? "" : ""
+    return readMomDraft("shareClass", "")
   })
   const [feeStructure, setFeeStructure] = useState(() => {
     if (variant === "account") return ""
-    return typeof window !== "undefined" ? localStorage.getItem("pf_feeStructure") ?? "" : ""
+    return readMomDraft("feeStructure", "")
   })
   const [redemptionFee, setRedemptionFee] = useState(() => {
     if (variant === "account") return ""
-    return typeof window !== "undefined" ? localStorage.getItem("pf_redemptionFee") ?? "" : ""
+    return readMomDraft("redemptionFee", "")
   })
   const [editingProduct, setEditingProduct] = useState(false)
   const [distFit, setDistFit] = useState<"normal" | "t" | "laplace" | "logistic" | "kde">("normal")
@@ -271,23 +295,23 @@ export default function ProductNavChart({ productCode, height = 360, navCurveOnl
   // MOM keeps its own draft. 单账户 reads the database and does not reuse that draft.
   useEffect(() => {
     if (isAccount) return
-    localStorage.setItem("pf_productName", productName)
+    writeMomDraft("productName", productName)
   }, [isAccount, productName])
   useEffect(() => {
     if (isAccount) return
-    localStorage.setItem("pf_openDate", openDate)
+    writeMomDraft("openDate", openDate)
   }, [isAccount, openDate])
   useEffect(() => {
     if (isAccount) return
-    localStorage.setItem("pf_shareClass", shareClass)
+    writeMomDraft("shareClass", shareClass)
   }, [isAccount, shareClass])
   useEffect(() => {
     if (isAccount) return
-    localStorage.setItem("pf_feeStructure", feeStructure)
+    writeMomDraft("feeStructure", feeStructure)
   }, [isAccount, feeStructure])
   useEffect(() => {
     if (isAccount) return
-    localStorage.setItem("pf_redemptionFee", redemptionFee)
+    writeMomDraft("redemptionFee", redemptionFee)
   }, [isAccount, redemptionFee])
 
   useEffect(() => {
@@ -854,7 +878,11 @@ export default function ProductNavChart({ productCode, height = 360, navCurveOnl
         <CardContent className="pt-0">
           {error && <div className="py-4 text-center text-sm text-red-500">{error}</div>}
           {!error && allData.length === 0 && !loading && (
-            <div className="py-4 text-center text-sm text-muted-foreground">暂无数据 — 请先导入基金交易记录及日报数据</div>
+            <div className="py-4 text-center text-sm text-muted-foreground">
+              {variant === "mom" && getActiveMomBook() === "rc"
+                ? "暂无数据 — 如川套利使用 rc 开头的结算账户。导入这些账户的逐日核算后，这里会算出该产品的风控报告。"
+                : "暂无数据 — 请先导入基金交易记录及日报数据"}
+            </div>
           )}
           {(allData.length > 0 || loading || loadingBenchmark) && (
             <ReactECharts option={option} style={{ height }} notMerge lazyUpdate />
@@ -1062,7 +1090,9 @@ export default function ProductNavChart({ productCode, height = 360, navCurveOnl
           {error && <div className="py-4 text-center text-sm text-red-500">{error}</div>}
           {!error && allData.length === 0 && !loading && (
             <div className="py-4 text-center text-sm text-muted-foreground">
-              暂无数据 — 请先导入基金交易记录及日报数据
+              {variant === "mom" && getActiveMomBook() === "rc"
+                ? "暂无数据 — 如川套利使用 rc 开头的结算账户。导入这些账户的逐日核算后，这里会算出该产品的风控报告。"
+                : "暂无数据 — 请先导入基金交易记录及日报数据"}
             </div>
           )}
           {(allData.length > 0 || loading || loadingBenchmark) && (

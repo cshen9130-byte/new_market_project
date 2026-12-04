@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server"
 import { query } from "@/lib/db"
+import { parseMomBookId } from "@/lib/ma/mom-book"
 import { freshnessCacheSuffix, paramKey, readCache, writeCache } from "@/lib/server/mom-cache"
+import { momBookAlsRun } from "@/lib/server/mom-sub-account"
 import { momNhciFreshnessToken } from "@/lib/server/mom-nhci-freshness"
 import { getPrefix } from "@/lib/server/prod-utils"
 import { parseSourceFromRequest, withRiskSource } from "@/lib/server/risk-data-source"
@@ -342,6 +344,16 @@ async function _GET(req: Request) {
  */
 export const GET = withRiskSource(async function GET(req: Request) {
   const url = new URL(req.url)
+  const bookParsed = parseMomBookId(url.searchParams.get("book") ?? req.headers.get("x-mom-book"))
+  if (bookParsed === false) {
+    return NextResponse.json({ ok: false, error: "无效产品" }, { status: 400 })
+  }
+  const run = () => loadVarPrediction(req)
+  return bookParsed ? momBookAlsRun(bookParsed, run) : run()
+})
+
+async function loadVarPrediction(req: Request) {
+  const url = new URL(req.url)
   const noCache = url.searchParams.get("nocache") === "1"
   const mom = parseSourceFromRequest(req) !== "account"
   let fresh = ""
@@ -383,4 +395,4 @@ export const GET = withRiskSource(async function GET(req: Request) {
     }
   }
   return resp
-})
+}

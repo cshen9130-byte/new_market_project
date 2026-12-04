@@ -40,7 +40,7 @@ function normalizeAccountCode(raw: string): string {
   return raw.split(/[（(]/)[0].trim()
 }
 
-/** 如川 rc* workbooks are packed with the 恒盈2 rx* files. MOM keeps rx only. */
+/** 如川 rc* workbooks ship in the same zip as 恒盈2 rx* files. They are stored under 03.投顾逐日-如川. */
 export function isExcludedMomWorkbookName(filename: string): boolean {
   const base = path.basename(filename)
   return /^(?:核算信息_)?rc(?=\d|_)/i.test(base)
@@ -48,6 +48,76 @@ export function isExcludedMomWorkbookName(filename: string): boolean {
 
 export function isExcludedMomAccount(account: string): boolean {
   return /^rc(?=\d|_)/i.test(account.trim())
+}
+
+export const MOM_RC_DIR_NAME = "03.投顾逐日-如川"
+
+/** Sibling of the rx tree: mom_data/03.投顾逐日-如川 when MOM_DATA_DIR points at 03.投顾逐日. */
+export function getMomRcDataBaseDir(): string {
+  return path.join(path.dirname(getMomDataBaseDir()), MOM_RC_DIR_NAME)
+}
+
+export function resolveMomImportDir(root: string | null | undefined): { dir: string; label: string } {
+  if ((root ?? "").trim().toLowerCase() === "rc") {
+    return { dir: getMomRcDataBaseDir(), label: MOM_RC_DIR_NAME }
+  }
+  return { dir: getMomDataBaseDir(), label: "03.投顾逐日" }
+}
+
+export function isInsideMomImportDir(candidate: string, root: string): boolean {
+  const resolvedRoot = path.resolve(root)
+  const resolved = path.resolve(candidate)
+  return resolved === resolvedRoot || resolved.startsWith(resolvedRoot + path.sep)
+}
+
+/** Move one rc workbook into rcBase/<dayFolder>/, replacing a same-named file already there. */
+export function parkRcWorkbook(src: string, dayFolder: string, rcBase: string): string {
+  const destDir = path.join(rcBase, dayFolder)
+  fs.mkdirSync(destDir, { recursive: true })
+  const dest = path.join(destDir, path.basename(src))
+  if (path.resolve(dest) === path.resolve(src)) return dest
+  if (fs.existsSync(dest)) fs.unlinkSync(dest)
+  fs.renameSync(src, dest)
+  return dest
+}
+
+/**
+ * Move filename-matching rc workbooks out of the rx tree into the same day folder
+ * under the 如川 directory. A day folder left with no entries is removed.
+ */
+export function relocateRcWorkbooks(rxBase: string, rcBase = getMomRcDataBaseDir()): string[] {
+  if (!fs.existsSync(rxBase)) return []
+  const moved: string[] = []
+  let entries: string[]
+  try {
+    entries = fs.readdirSync(rxBase)
+  } catch {
+    return moved
+  }
+  for (const folder of entries) {
+    const folderPath = path.join(rxBase, folder)
+    let isDir = false
+    try { isDir = fs.statSync(folderPath).isDirectory() } catch { continue }
+    if (!isDir) continue
+    let names: string[]
+    try { names = fs.readdirSync(folderPath) } catch { continue }
+    for (const fname of names) {
+      if (fname.startsWith("~$") || !/\.xlsx?$/i.test(fname)) continue
+      if (!isExcludedMomWorkbookName(fname)) continue
+      const src = path.join(folderPath, fname)
+      try {
+        if (!fs.statSync(src).isFile()) continue
+        parkRcWorkbook(src, folder, rcBase)
+        moved.push(`${folder}/${fname}`)
+      } catch {
+        // Leave the file in place; the rename step reports a move error.
+      }
+    }
+    try {
+      if (fs.readdirSync(folderPath).length === 0) fs.rmdirSync(folderPath)
+    } catch { /* still has files */ }
+  }
+  return moved
 }
 
 /**
@@ -112,11 +182,17 @@ function countDataRows(wb: XLSX.WorkBook): number {
 }
 
 /**
- * Rename xlsx/xls files and day folders under 03.投顾逐日 to the canonical format.
+ * Rename xlsx/xls files and day folders to the canonical format.
  * When filterFolders is omitted or empty, all folders are processed.
+ * relocateRc moves rc workbooks out of the rx tree; the 如川 tree renames them in place.
  */
-export function standardizeMomDataNames(filterFolders?: string[] | null): StandardizeNamesResult {
-  const BASE_DIR = getMomDataBaseDir()
+function standardizeMomTree(
+  baseDir: string,
+  filterFolders: string[] | null | undefined,
+  relocateRc: boolean,
+): StandardizeNamesResult {
+  const BASE_DIR = baseDir
+  const scope = relocateRc ? "" : "如川/"
 
   const result: StandardizeNamesResult = {
     renamedFiles: [],
@@ -127,8 +203,12 @@ export function standardizeMomDataNames(filterFolders?: string[] | null): Standa
   }
 
   if (!fs.existsSync(BASE_DIR)) {
-    result.errors.push(`目录不存在: ${BASE_DIR}`)
-    result.nothingToDo = false
+    if (relocateRc) {
+      result.errors.push(`目录不存在: ${BASE_DIR}`)
+      result.nothingToDo = false
+    } else {
+      result.nothingToDo = true
+    }
     return result
   }
 
@@ -151,8 +231,13 @@ export function standardizeMomDataNames(filterFolders?: string[] | null): Standa
 
     for (const fname of files) {
       const fpath = path.join(folderPath, fname)
-      if (isExcludedMomWorkbookName(fname)) {
-        try { fs.unlinkSync(fpath) } catch { /* already gone */ }
+      if (relocateRc && isExcludedMomWorkbookName(fname)) {
+        try {
+          parkRcWorkbook(fpath, folder, getMomRcDataBaseDir())
+          result.renamedFiles.push(`[${folder}] ${fname} → 如川/${folder}/${fname}`)
+        } catch (e) {
+          result.errors.push(`移到如川失败: ${path.join(folder, fname)} — ${e instanceof Error ? e.message : e}`)
+        }
         continue
       }
       let account = ""
@@ -163,12 +248,12 @@ export function standardizeMomDataNames(filterFolders?: string[] | null): Standa
         const buf = fs.readFileSync(fpath)
         const wb = XLSX.read(buf, { type: "buffer", cellDates: false })
         if (!wb.SheetNames.includes("品种汇总")) {
-          result.errors.push(`无品种汇总工作表: ${path.join(folder, fname)}`)
+          result.errors.push(`无品种汇总工作表: ${scope}${path.join(folder, fname)}`)
           continue
         }
         const ws = wb.Sheets["品种汇总"]
         if (!ws) {
-          result.errors.push(`无品种汇总工作表: ${path.join(folder, fname)}`)
+          result.errors.push(`无品种汇总工作表: ${scope}${path.join(folder, fname)}`)
           continue
         }
         const identity = readAccountAndDate(ws)
@@ -176,14 +261,19 @@ export function standardizeMomDataNames(filterFolders?: string[] | null): Standa
         date = identity.date
         srcDataRows = countDataRows(wb)
       } catch (e) {
-        result.errors.push(`读取失败: ${path.join(folder, fname)} — ${e instanceof Error ? e.message : e}`)
+        result.errors.push(`读取失败: ${scope}${path.join(folder, fname)} — ${e instanceof Error ? e.message : e}`)
         continue
       }
 
       if (!account || !date) continue
 
-      if (isExcludedMomAccount(account)) {
-        try { fs.unlinkSync(fpath) } catch { /* already gone */ }
+      if (relocateRc && isExcludedMomAccount(account)) {
+        try {
+          parkRcWorkbook(fpath, folder, getMomRcDataBaseDir())
+          result.renamedFiles.push(`[${folder}] ${fname} → 如川/${folder}/${fname}`)
+        } catch (e) {
+          result.errors.push(`移到如川失败: ${path.join(folder, fname)} — ${e instanceof Error ? e.message : e}`)
+        }
         continue
       }
 
@@ -219,16 +309,26 @@ export function standardizeMomDataNames(filterFolders?: string[] | null): Standa
           if (keepIncoming) {
             fs.unlinkSync(newPath)
             fs.renameSync(fpath, newPath)
-            result.renamedFiles.push(`[${folder}] ${fname} → ${expectedName} (替换已有同名文件)`)
+            result.renamedFiles.push(`[${scope}${folder}] ${fname} → ${expectedName} (替换已有同名文件)`)
           } else {
             fs.unlinkSync(fpath)
-            result.duplicates.push(`[${folder}] 已删除数据较少的重复文件: ${fname}`)
+            result.duplicates.push(`[${scope}${folder}] 已删除数据较少的重复文件: ${fname}`)
           }
         } else {
           fs.renameSync(fpath, newPath)
-          result.renamedFiles.push(`[${folder}] ${fname} → ${expectedName}`)
+          result.renamedFiles.push(`[${scope}${folder}] ${fname} → ${expectedName}`)
         }
       }
+    }
+  }
+
+  if (relocateRc) {
+    for (const folder of folders) {
+      const folderPath = path.join(BASE_DIR, folder)
+      if (!fs.existsSync(folderPath)) continue
+      try {
+        if (fs.readdirSync(folderPath).length === 0) fs.rmdirSync(folderPath)
+      } catch { /* still has files */ }
     }
   }
 
@@ -253,10 +353,10 @@ export function standardizeMomDataNames(filterFolders?: string[] | null): Standa
       const oldPath = path.join(BASE_DIR, folder)
       const newPath = path.join(BASE_DIR, expectedFolder)
       if (fs.existsSync(newPath)) {
-        result.duplicates.push(`文件夹已存在，跳过: ${folder} → ${expectedFolder}`)
+        result.duplicates.push(`文件夹已存在，跳过: ${scope}${folder} → ${scope}${expectedFolder}`)
       } else {
         fs.renameSync(oldPath, newPath)
-        result.renamedFolders.push(`${folder} → ${expectedFolder}`)
+        result.renamedFolders.push(`${scope}${folder} → ${scope}${expectedFolder}`)
       }
     }
   }
@@ -268,6 +368,28 @@ export function standardizeMomDataNames(filterFolders?: string[] | null): Standa
     result.duplicates.length === 0
 
   return result
+}
+
+/**
+ * Rename files under 03.投顾逐日, and park rc workbooks into 03.投顾逐日-如川
+ * before applying the same names there.
+ */
+export function standardizeMomDataNames(filterFolders?: string[] | null): StandardizeNamesResult {
+  const rx = standardizeMomTree(getMomDataBaseDir(), filterFolders, true)
+  const rc = standardizeMomTree(getMomRcDataBaseDir(), filterFolders, false)
+  const merged: StandardizeNamesResult = {
+    renamedFiles: [...rx.renamedFiles, ...rc.renamedFiles],
+    renamedFolders: [...rx.renamedFolders, ...rc.renamedFolders],
+    errors: [...rx.errors, ...rc.errors],
+    duplicates: [...rx.duplicates, ...rc.duplicates],
+    nothingToDo: false,
+  }
+  merged.nothingToDo =
+    merged.renamedFiles.length === 0 &&
+    merged.renamedFolders.length === 0 &&
+    merged.errors.length === 0 &&
+    merged.duplicates.length === 0
+  return merged
 }
 
 export function formatStandardizeNamesSummary(result: StandardizeNamesResult): string[] {

@@ -1,4 +1,18 @@
-export type CfmmcAccountStatus = "active" | "paused"
+import { accountNoMatchesUserId } from "@/lib/server/account-risk-books"
+
+export type CfmmcAccountStatus = "active" | "paused" | "stopped"
+
+/** 暂停 and 停止 both skip the daily login. 停止 also hides history on the pages. */
+export function cfmmcStatusSkipsFetch(status: CfmmcAccountStatus): boolean {
+  return status === "paused" || status === "stopped"
+}
+
+/** True when `accountNo` is the 资金账号 or 监控中心 user id of a stopped account. */
+export function cfmmcAccountMatchesStopped(accountNo: string, userIds: readonly string[]): boolean {
+  const account = accountNo.trim()
+  if (!account || userIds.length === 0) return false
+  return userIds.some((userId) => accountNoMatchesUserId(account, userId))
+}
 
 /** Monitor-center login failed because the saved password was rejected or the account is locked from retries. */
 export function isCfmmcWrongPasswordError(message: string | null | undefined): boolean {
@@ -17,6 +31,7 @@ export function resolveCfmmcAccountStatus(
   rawStatus: string | null | undefined,
   lastError: string | null | undefined,
 ): CfmmcAccountStatus {
+  if (rawStatus === "stopped") return "stopped"
   if (rawStatus === "paused") return "paused"
   if (rawStatus === "active") return "active"
   return isCfmmcWrongPasswordError(lastError) ? "paused" : "active"

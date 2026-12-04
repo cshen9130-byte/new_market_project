@@ -3,7 +3,11 @@
  */
 import assert from "node:assert/strict"
 import test from "node:test"
-import { isCfmmcWrongPasswordError, resolveCfmmcAccountStatus } from "./cfmmc-account-status"
+import {
+  cfmmcAccountMatchesStopped,
+  isCfmmcWrongPasswordError,
+  resolveCfmmcAccountStatus,
+} from "./cfmmc-account-status"
 
 test("lockout copy from the monitor center counts as a wrong password", () => {
   assert.equal(
@@ -25,4 +29,12 @@ test("a missing status pauses only when the last error is a bad password", () =>
   assert.equal(resolveCfmmcAccountStatus(undefined, null), "active")
   assert.equal(resolveCfmmcAccountStatus("active", "密码错误次数过多"), "active")
   assert.equal(resolveCfmmcAccountStatus("paused", null), "paused")
+})
+
+test("停止 stays stopped and matches the short 资金账号", () => {
+  assert.equal(resolveCfmmcAccountStatus("stopped", null), "stopped")
+  assert.equal(resolveCfmmcAccountStatus("stopped", "密码错误次数过多"), "stopped")
+  assert.equal(cfmmcAccountMatchesStopped("39617758", ["011339617758"]), true)
+  assert.equal(cfmmcAccountMatchesStopped("39636688", ["011339636688"]), true)
+  assert.equal(cfmmcAccountMatchesStopped("85121150", ["011339617758", "011339636688"]), false)
 })

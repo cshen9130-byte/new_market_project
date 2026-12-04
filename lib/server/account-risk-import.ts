@@ -28,6 +28,8 @@ import {
 import { appendJobLog } from "@/lib/server/account-risk-job-log"
 import { getServerStoragePath } from "@/lib/server/storage"
 import {
+  cfmmcAccountMatchesStopped,
+  cfmmcStatusSkipsFetch,
   isCfmmcWrongPasswordError,
   resolveCfmmcAccountStatus,
   type CfmmcAccountStatus,
@@ -105,9 +107,9 @@ export type CfmmcAccount = {
   label: string
   userId: string
   password: string
-  /** 参与每日获取. A 暂停 account is always false. */
+  /** 参与每日获取. 暂停 and 停止 are always false. */
   enabled: boolean
-  /** 暂停 skips the daily login so a wrong password is not retried every day. */
+  /** 暂停 skips the daily login but keeps history visible. 停止 also hides history. */
   status: CfmmcAccountStatus
   lastFetchDate: string | null
   lastFetchAt: string | null
@@ -120,6 +122,8 @@ export type CfmmcConfig = {
   scheduleTime: string
   lastRunAt: string | null
   accounts: CfmmcAccount[]
+  /** Set once so the two 国泰君安 accounts are 停止 without being forced again later. */
+  hideSeed?: string
 }
 
 export type FetchResult = {
@@ -191,6 +195,10 @@ const DEFAULT_CFMMC: CfmmcConfig = {
   lastRunAt: null,
   accounts: [],
 }
+
+/** One-time: 衡颐海宸1号 39617758 and 荣熙如川套利1号 39636688. */
+const CFMMC_HIDE_SEED = "2026-12-04-guotai-39617758-39636688"
+const CFMMC_HIDE_USER_IDS = new Set(["011339617758", "011339636688"])
 
 const AUTO_FETCH_RETRY_INTERVAL_MS = 60 * 60 * 1000
 const SPREADSHEET_EXT = new Set([".xls", ".xlsx", ".xlsm"])
@@ -412,17 +420,37 @@ export function readCfmmcConfig(): CfmmcConfig {
     const justPaused: string[] = []
     const accounts = stored.map((a) => {
       const account = normalizeStoredCfmmcAccount(a)
-      if (account.status === "paused" && a.status !== "paused") {
+      if (account.status === "paused" && a.status !== "paused" && a.status !== "stopped") {
         a.status = "paused"
         a.enabled = false
         justPaused.push(account.label || account.userId)
       }
       return account
     })
-    if (justPaused.length > 0) {
+    let seeded = false
+    const justStopped: string[] = []
+    if (raw.hideSeed !== CFMMC_HIDE_SEED) {
+      raw.hideSeed = CFMMC_HIDE_SEED
+      seeded = true
+      for (let i = 0; i < accounts.length; i++) {
+        const account = accounts[i]
+        if (!CFMMC_HIDE_USER_IDS.has(account.userId) || account.status === "stopped") continue
+        account.status = "stopped"
+        account.enabled = false
+        stored[i].status = "stopped"
+        stored[i].enabled = false
+        justStopped.push(account.label || account.userId)
+      }
+    }
+    if (justPaused.length > 0 || seeded) {
       try {
         writeCfmmcConfig({ ...DEFAULT_CFMMC, ...raw, accounts: stored })
-        appendJobLog("fetch", `密码错误，已将账户设为暂停，每日任务不再登录：${justPaused.join("、")}`)
+        if (justPaused.length > 0) {
+          appendJobLog("fetch", `密码错误，已将账户设为暂停，每日任务不再登录：${justPaused.join("、")}`)
+        }
+        if (justStopped.length > 0) {
+          appendJobLog("fetch", `已将账户设为停止，各页面不再显示其历史：${justStopped.join("、")}`)
+        }
       } catch (e) {
         console.warn("[account-risk-cfmmc] failed to persist 暂停", e)
       }
@@ -462,7 +490,7 @@ function normalizeStoredCfmmcAccount(a: Partial<CfmmcAccount>): CfmmcAccount {
     userId: String(a.userId || ""),
     password: String(a.password || ""),
     status,
-    enabled: status === "paused" ? false : a.enabled !== false,
+    enabled: cfmmcStatusSkipsFetch(status) ? false : a.enabled !== false,
     lastFetchDate: a.lastFetchDate ?? null,
     lastFetchAt: a.lastFetchAt ?? null,
     lastError,
@@ -471,7 +499,16 @@ function normalizeStoredCfmmcAccount(a: Partial<CfmmcAccount>): CfmmcAccount {
 }
 
 function dailyCfmmcAccounts(accounts: CfmmcAccount[]): CfmmcAccount[] {
-  return accounts.filter((a) => a.userId && a.password && a.enabled && a.status !== "paused")
+  return accounts.filter((a) => a.userId && a.password && a.enabled && !cfmmcStatusSkipsFetch(a.status))
+}
+
+/** 监控中心 user ids whose history must stay off the 单账户 pages. */
+export function stoppedCfmmcUserIds(): string[] {
+  return readCfmmcConfig().accounts.filter((a) => a.status === "stopped" && a.userId).map((a) => a.userId)
+}
+
+export function isStoppedCfmmcAccount(accountNo: string): boolean {
+  return cfmmcAccountMatchesStopped(accountNo, stoppedCfmmcUserIds())
 }
 
 export function saveCfmmcSettings(body: { enabled?: boolean; scheduleTime?: string }): CfmmcConfig {
@@ -483,7 +520,7 @@ export function saveCfmmcSettings(body: { enabled?: boolean; scheduleTime?: stri
     // 暂停 stays off so a wrong password is not logged in again.
     if (body.enabled) {
       for (const account of current.accounts) {
-        if (account.status === "paused") continue
+        if (cfmmcStatusSkipsFetch(account.status)) continue
         if (account.userId && account.password) account.enabled = true
       }
     }
@@ -543,8 +580,8 @@ export function updateCfmmcAccount(
       current.enabled = true
     }
   }
-  if (patch.status === "paused") {
-    current.status = "paused"
+  if (patch.status === "paused" || patch.status === "stopped") {
+    current.status = patch.status
     current.enabled = false
   } else if (patch.status === "active") {
     current.status = "active"
@@ -994,14 +1031,15 @@ export async function fetchCfmmcAccount(
       const prev = next.accounts[idx]
       const errorText = result.ok ? null : (result.error || "获取失败")
       const wrongPassword = isCfmmcWrongPasswordError(errorText)
+      const keepStopped = prev.status === "stopped"
       const recovered = result.ok && prev.status === "paused" && isCfmmcWrongPasswordError(prev.lastError)
-      if (wrongPassword) {
+      if (wrongPassword && !keepStopped) {
         appendJobLog("fetch", `账户「${account.label || account.userId}」密码错误，已设为暂停，不再参与每日自动获取`)
       }
       next.accounts[idx] = {
         ...prev,
-        status: wrongPassword ? "paused" : recovered ? "active" : prev.status,
-        enabled: wrongPassword ? false : recovered ? true : prev.enabled,
+        status: keepStopped ? "stopped" : wrongPassword ? "paused" : recovered ? "active" : prev.status,
+        enabled: keepStopped || wrongPassword ? false : recovered ? true : prev.enabled,
         lastFetchAt: now.toISOString(),
         lastFetchDate: result.ok && (haveToday || !expectToday) ? formatLocalDate(now) : prev.lastFetchDate,
         lastError: result.ok
@@ -1123,7 +1161,7 @@ export async function runDueCfmmcFetch(): Promise<void> {
   const cfg = readCfmmcConfig()
   if (!cfg.enabled || cfmmcFetchRunning) return
   const now = new Date()
-  const withCreds = cfg.accounts.filter((a) => a.userId && a.password && a.status !== "paused")
+  const withCreds = cfg.accounts.filter((a) => a.userId && a.password && !cfmmcStatusSkipsFetch(a.status))
   const enabledAccounts = withCreds.filter((a) => a.enabled)
   // Daily switch on + every account 停用 is a UI footgun (clicking 启用 toggles it off).
   // 暂停 accounts stay out of this fallback so a wrong password is not retried.

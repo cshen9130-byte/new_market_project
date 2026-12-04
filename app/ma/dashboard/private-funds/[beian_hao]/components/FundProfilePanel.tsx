@@ -2,7 +2,7 @@
 
 import { memo, useEffect, useState } from "react"
 import { amacFundUrl } from "@/lib/amac-urls"
-import { combinePerfFeeText } from "@/lib/ma/product-field-config"
+import { combinePerfFeeText, summarizeManageFee } from "@/lib/ma/product-field-config"
 
 interface ProfileData {
   fund_name: string | null
@@ -180,7 +180,7 @@ function SubscriptionInfoSection({ data }: { data: ProfileData }) {
       { label: "锁定期说明", value: data.lock_period_desc, multiline: true },
     ],
     [
-      { label: "管理费率", value: data.fee_manage_rate },
+      { label: "管理费率", value: summarizeManageFee(data.fee_manage, data.fee_manage_rate) },
       { label: "托管费", value: data.fee_trust },
     ],
     [

@@ -11,7 +11,8 @@
 import { NextResponse } from "next/server"
 import { ensureAccountRiskSchema } from "@/lib/db"
 import { momNhciFreshnessToken } from "@/lib/server/mom-nhci-freshness"
-import { momSubAccountAlsRun, parseMomSubAccountParam } from "@/lib/server/mom-sub-account"
+import { parseMomBookId, type MomBookId } from "@/lib/ma/mom-book"
+import { momBookAlsRun, momSubAccountAlsRun, parseMomSubAccountParam } from "@/lib/server/mom-sub-account"
 import { parseSourceFromRequest, riskSourceAls } from "@/lib/server/risk-data-source"
 import {
   findStaleCache,
@@ -108,7 +109,13 @@ export function withMomCache(
     if (accountParsed === false) {
       return NextResponse.json({ ok: false, error: "无效账户" }, { status: 400 })
     }
-    return riskSourceAls.run(source, () => momSubAccountAlsRun(accountParsed, async () => {
+    const bookRaw = url.searchParams.get("book") ?? (source === "mom" ? req.headers.get("x-mom-book") : null)
+    const bookParsed = parseMomBookId(bookRaw)
+    if (bookParsed === false) {
+      return NextResponse.json({ ok: false, error: "无效产品" }, { status: 400 })
+    }
+    const book: MomBookId | null = source === "mom" ? bookParsed : null
+    return riskSourceAls.run(source, () => momSubAccountAlsRun(accountParsed, () => momBookAlsRun(book, async () => {
       if (source === "account") {
         await ensureAccountRiskSchema()
       }
@@ -130,7 +137,9 @@ export function withMomCache(
       // Never fall back to the unsuffixed file when the as-of check was required.
       // That file is the snapshot from before the latest upload.
       const cacheable = !freshnessFailed && (!freshnessFn || fresh.length > 0)
-      const paramSuffix = paramKey(url.searchParams)
+      const cacheParams = new URLSearchParams(url.searchParams)
+      if (book && !cacheParams.get("book")) cacheParams.set("book", book)
+      const paramSuffix = paramKey(cacheParams)
       const freshSuffix = freshnessCacheSuffix(fresh)
       const key = `${source}__${routeKey}${paramSuffix}${freshSuffix}`
 
@@ -192,6 +201,6 @@ export function withMomCache(
         }
       }
       return resp
-    }))
+    })))
   }
 }

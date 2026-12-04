@@ -1,13 +1,24 @@
 "use client"
 
 import { useEffect } from "react"
+import { DEFAULT_MOM_BOOK, parseMomBookId, type MomBookId } from "@/lib/ma/mom-book"
 
 export type RiskReportVariant = "mom" | "account"
 
-let patched = false
+let patchMode: "account" | "mom" | null = null
 let originalFetch: typeof window.fetch | null = null
 let activeCfmmcAccount = ""
 let activeMomSubAccount = ""
+let activeMomBook: MomBookId = DEFAULT_MOM_BOOK
+
+const MOM_BOOK_SKIP = [
+  "/mom-analysis/data-import",
+  "/mom-analysis/account-risk-import",
+  "/mom-analysis/settlement-email",
+  "/mom-analysis/advisor-info",
+  "/mom-analysis/warm-cache",
+  "/mom-analysis/nhci-candle",
+]
 
 /** 资金账号 to append on 单账户 API calls. Empty = 全部账户. */
 export function setActiveCfmmcAccount(account: string) {
@@ -25,6 +36,32 @@ export function setActiveMomSubAccount(account: string) {
 
 export function getActiveMomSubAccount(): string {
   return activeMomSubAccount
+}
+
+/** Product book on the MOM risk report. `rx` is 荣熙恒盈2号, `rc` is 如川套利. */
+export function setActiveMomBook(book: string) {
+  const parsed = parseMomBookId(book)
+  activeMomBook = parsed && parsed !== false ? parsed : DEFAULT_MOM_BOOK
+}
+
+export function getActiveMomBook(): MomBookId {
+  return activeMomBook
+}
+
+/** Add `book=` on MOM analysis calls so 荣熙恒盈2号 and 如川套利 do not share a cache entry. */
+export function appendMomBookParam(url: string, book: MomBookId): { url: string; scoped: boolean } {
+  try {
+    const base = "http://local"
+    const parsed = new URL(url, base)
+    const path = parsed.pathname
+    if (!path.includes("/ma/api/mom-analysis") || MOM_BOOK_SKIP.some((part) => path.includes(part))) {
+      return { url, scoped: false }
+    }
+    parsed.searchParams.set("book", book)
+    return { url: relativize(parsed, url), scoped: true }
+  } catch {
+    return { url, scoped: false }
+  }
 }
 
 /**
@@ -128,15 +165,16 @@ function withoutAccountSource(init?: RequestInit): RequestInit {
   return { ...init, headers }
 }
 
-function patchedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+function rawFetchUrl(input: RequestInfo | URL): string | null {
+  if (typeof input === "string") return input
+  if (input instanceof URL) return input.toString()
+  if (input instanceof Request) return input.url
+  return null
+}
+
+function accountPatchedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const fetchImpl = originalFetch ?? window.fetch.bind(window)
-  const rawUrl = typeof input === "string"
-    ? input
-    : input instanceof URL
-      ? input.toString()
-      : input instanceof Request
-        ? input.url
-        : null
+  const rawUrl = rawFetchUrl(input)
   if (rawUrl == null) return fetchImpl(input as RequestInfo, withSourceHeader(init))
 
   const rewritten = rewriteRiskFetchUrl(rawUrl, activeMomSubAccount, activeCfmmcAccount)
@@ -153,28 +191,56 @@ function patchedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Res
   return fetchImpl(new Request(rewritten.url, input), reqInit)
 }
 
-function installFetchPatch() {
-  if (typeof window === "undefined" || patched) return
-  originalFetch = window.fetch.bind(window)
+function withMomBookHeader(init: RequestInit | undefined, book: MomBookId): RequestInit {
+  const headers = new Headers(init?.headers)
+  headers.set("x-mom-book", book)
+  return { ...init, headers }
+}
+
+function momPatchedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const fetchImpl = originalFetch ?? window.fetch.bind(window)
+  const rawUrl = rawFetchUrl(input)
+  if (rawUrl == null) return fetchImpl(input as RequestInfo, init)
+  const rewritten = appendMomBookParam(rawUrl, activeMomBook)
+  if (!rewritten.scoped) return fetchImpl(input as RequestInfo, init)
+  const nextInit = withMomBookHeader(init, activeMomBook)
+  if (typeof input === "string" || input instanceof URL) {
+    return fetchImpl(rewritten.url, nextInit)
+  }
+  const headers = new Headers(input.headers)
+  headers.set("x-mom-book", activeMomBook)
+  return fetchImpl(new Request(rewritten.url, input), { ...init, headers })
+}
+
+function patchedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (patchMode === "mom") return momPatchedFetch(input, init)
+  return accountPatchedFetch(input, init)
+}
+
+function installFetchPatch(mode: "account" | "mom") {
+  if (typeof window === "undefined") return
+  if (!originalFetch) originalFetch = window.fetch.bind(window)
+  patchMode = mode
   window.fetch = patchedFetch as typeof window.fetch
-  patched = true
 }
 
 function uninstallFetchPatch() {
-  if (typeof window === "undefined" || !patched || !originalFetch) return
+  if (typeof window === "undefined" || !patchMode || !originalFetch) return
   window.fetch = originalFetch
   originalFetch = null
-  patched = false
+  patchMode = null
 }
 
-/** Rewrite MOM analysis fetches to the account data source while this page is mounted. */
+/**
+ * While a risk report is mounted, tag its analysis fetches.
+ * 单账户 rewrites them onto /ma/api/account-risk/*.
+ * MOM adds `book=rx|rc` so the two products stay separate.
+ */
 export function useRiskSourceFetch(variant: RiskReportVariant) {
-  if (typeof window !== "undefined" && variant === "account") {
-    installFetchPatch()
-  }
+  const mode = variant === "account" ? "account" : "mom"
+  if (typeof window !== "undefined") installFetchPatch(mode)
   useEffect(() => {
-    if (variant !== "account") return
-    installFetchPatch()
+    installFetchPatch(mode)
     return () => uninstallFetchPatch()
-  }, [variant])
+  }, [mode])
 }

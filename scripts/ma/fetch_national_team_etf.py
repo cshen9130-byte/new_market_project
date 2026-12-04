@@ -12,13 +12,16 @@ Usage
 -----
   python scripts/ma/fetch_national_team_etf.py
   python scripts/ma/fetch_national_team_etf.py --start 2023-01-01
-  python scripts/ma/fetch_national_team_etf.py --start 2026-10-01 --end 2026-11-11
   python scripts/ma/fetch_national_team_etf.py --recent 15
+
+The stock-market nightly job runs this every day (see nightly_etl step
+national_team_etf). Progress goes to stderr; the last stdout line is JSON.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -719,6 +722,11 @@ def main() -> int:
         start = date(2023, 1, 1)
 
     conn = connect()
+    # Progress and library prints stay off stdout so the nightly job can read
+    # the summary JSON from the last line.
+    real_out = sys.stdout
+    sys.stdout = sys.stderr
+    summary: dict = {"ok": False, "error": "incomplete"}
     try:
         ensure_tables(conn)
         dates = trading_dates_from_db(conn, start, end)
@@ -737,6 +745,26 @@ def main() -> int:
                 if d.weekday() < 5:
                     dates.append(d)
                 d += timedelta(days=1)
+        # Index rows often land in the 03:00 ETL, after this chart's own run.
+        # Extend the tail from the exchange calendar so today's session is not skipped.
+        if dates and dates[-1] < end:
+            tail_start = dates[-1] + timedelta(days=1)
+            extra: list[date] = []
+            try:
+                extra = trading_dates_akshare(tail_start, end)
+            except Exception as exc:
+                log(f"Trade calendar tail failed: {exc}")
+                d = tail_start
+                while d <= end:
+                    if d.weekday() < 5:
+                        extra.append(d)
+                    d += timedelta(days=1)
+            have = set(dates)
+            for d in extra:
+                if d not in have and start <= d <= end:
+                    dates.append(d)
+                    have.add(d)
+            dates.sort()
         log(f"Calendar {iso(dates[0])} → {iso(dates[-1])} ({len(dates)} sessions)")
         backfill_shares(conn, dates)
         try:
@@ -770,9 +798,18 @@ def main() -> int:
             )
             mn, mx, cnt, scale = cur.fetchone()
             log(f"Derived range {mn} → {mx}, {cnt} rows, last scale={scale}")
+            summary = {
+                "ok": True,
+                "rows": int(cnt or 0),
+                "min": iso(mn) if isinstance(mn, date) else (str(mn)[:10] if mn else None),
+                "max": iso(mx) if isinstance(mx, date) else (str(mx)[:10] if mx else None),
+                "last_scale": float(scale) if scale is not None else None,
+            }
     finally:
         conn.close()
-    return 0
+        sys.stdout = real_out
+    print(json.dumps(summary, ensure_ascii=False), flush=True)
+    return 0 if summary.get("ok") else 1
 
 
 if __name__ == "__main__":

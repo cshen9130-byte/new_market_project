@@ -72,7 +72,7 @@ type CfmmcAccount = {
   userId: string
   password: string
   enabled: boolean
-  status?: "active" | "paused"
+  status?: "active" | "paused" | "stopped"
   lastFetchDate: string | null
   lastFetchAt: string | null
   lastError: string | null
@@ -523,10 +523,14 @@ export default function AccountRiskDataImport() {
     return confirm(`「${name}」上次登录是密码错误。恢复后每日任务会再次用该密码登录，仍错误会被监控中心锁定。仍要恢复吗？`)
   }
 
+  function skipsDaily(account: CfmmcAccount) {
+    return account.status === "paused" || account.status === "stopped"
+  }
+
   async function toggleAccount(account: CfmmcAccount) {
-    const paused = account.status === "paused"
-    if (paused && !confirmResumeAfterBadPassword(account)) return
-    const enabled = paused ? true : !account.enabled
+    const blocked = skipsDaily(account)
+    if (blocked && !confirmResumeAfterBadPassword(account)) return
+    const enabled = blocked ? true : !account.enabled
     try {
       const res = await fetch(`${API}/cfmmc-accounts`, {
         method: "PUT",
@@ -534,7 +538,7 @@ export default function AccountRiskDataImport() {
         body: JSON.stringify({
           id: account.id,
           enabled,
-          status: enabled ? "active" : account.status === "paused" ? "paused" : "active",
+          status: "active",
         }),
       })
       const data = await res.json()
@@ -545,26 +549,28 @@ export default function AccountRiskDataImport() {
     }
   }
 
-  async function setAccountPaused(account: CfmmcAccount, paused: boolean) {
-    if (!paused && !confirmResumeAfterBadPassword(account)) return
+  async function setAccountStatus(account: CfmmcAccount, status: "active" | "paused" | "stopped") {
+    if (status === "active" && !confirmResumeAfterBadPassword(account)) return
     try {
       const res = await fetch(`${API}/cfmmc-accounts`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: account.id,
-          status: paused ? "paused" : "active",
-          enabled: !paused,
+          status,
+          enabled: status === "active",
         }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(readError(data, "更新失败"))
       if (data.config) setCfmmc(data.config)
       toast({
-        title: paused ? "已暂停" : "已恢复每日获取",
-        description: paused
-          ? "状态为暂停，每日任务不再登录该账户。"
-          : "已重新参与每日自动获取。",
+        title: status === "paused" ? "已暂停" : status === "stopped" ? "已停止" : "已恢复每日获取",
+        description: status === "paused"
+          ? "每日任务不再登录。已导入的历史仍显示在各页面。"
+          : status === "stopped"
+            ? "每日任务不再登录。各页面不再显示该账户的历史。"
+            : "已重新参与每日自动获取，历史记录会重新显示。",
       })
     } catch (e) {
       toast({ title: "更新失败", description: e instanceof Error ? e.message : "未知错误", variant: "destructive" })
@@ -1006,7 +1012,7 @@ export default function AccountRiskDataImport() {
               </a>
               ，自动识别验证码并下载「客户交易结算日报」xls。
               点击「立即获取」会从该账户第一份结算日报开始按日下载到今天（已有文件会跳过），每个账户用自己的起始日，不从固定日期起算。只保留文件内「交易日期」与文件名一致的日报；没有结算单的日期不会保存。每天定时任务按<strong>北京时间</strong>增量补齐本地尚未入库的结算日（含当天盘后已公布的当日日报），不会重拉全部历史。当天触发时间前的手动获取不会取消定时任务。
-              「暂停」把账户状态设为暂停，定时任务不再登录。密码错误的账户会自动暂停，避免每天用错误密码重试并被监控中心锁定。
+              「暂停」后定时任务不再登录，已导入的历史仍显示在各页面。「停止」后同样不再登录，并且各页面不再显示该账户的历史。密码错误的账户会自动暂停，避免每天用错误密码重试并被监控中心锁定。
               需在<strong>运行网站的那台机器</strong>安装 Playwright（Linux 服务器执行
               <span className="font-mono"> bash scripts/deploy/setup-cfmmc-fetch.sh</span>，
               然后 <span className="font-mono">pm2 restart new_market_project new_market_project_worker</span>）。
@@ -1046,7 +1052,7 @@ export default function AccountRiskDataImport() {
               <Button
                 size="sm"
                 variant="outline"
-                disabled={isFetchingAllCfmmc || fetchingAccountId !== null || cfmmc.accounts.filter((a) => a.enabled && a.status !== "paused").length === 0}
+                disabled={isFetchingAllCfmmc || fetchingAccountId !== null || cfmmc.accounts.filter((a) => a.enabled && a.status !== "paused" && a.status !== "stopped").length === 0}
                 onClick={() => void fetchCfmmc()}
               >
                 {isFetchingAllCfmmc
@@ -1147,6 +1153,11 @@ export default function AccountRiskDataImport() {
                               状态：暂停
                             </span>
                           )}
+                          {account.status === "stopped" && (
+                            <span className="shrink-0 rounded bg-rose-700 px-1.5 py-0.5 text-[11px] font-medium text-white">
+                              状态：停止
+                            </span>
+                          )}
                           <button
                             type="button"
                             className="shrink-0 text-muted-foreground hover:text-foreground"
@@ -1172,19 +1183,19 @@ export default function AccountRiskDataImport() {
                       type="button"
                       onClick={() => void toggleAccount(account)}
                       title={
-                        account.status === "paused"
-                          ? "当前为暂停。点击后恢复每日自动获取"
+                        skipsDaily(account)
+                          ? "当前不参与每日获取。点击后恢复，历史记录会重新显示"
                           : account.enabled
                             ? "点击后不再参与每日自动获取"
                             : "点击后参与每日自动获取"
                       }
                       className={`h-7 px-2 rounded text-[11px] font-medium border ${
-                        account.enabled && account.status !== "paused"
+                        account.enabled && !skipsDaily(account)
                           ? "bg-emerald-600 text-white border-emerald-600"
                           : "border-border text-muted-foreground"
                       }`}
                     >
-                      {account.status === "paused"
+                      {skipsDaily(account)
                         ? "恢复每日获取"
                         : account.enabled
                           ? "参与每日获取"
@@ -1192,11 +1203,11 @@ export default function AccountRiskDataImport() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void setAccountPaused(account, account.status !== "paused")}
+                      onClick={() => void setAccountStatus(account, account.status === "paused" ? "active" : "paused")}
                       title={
                         account.status === "paused"
-                          ? "状态为暂停，每日任务不会再用该密码登录。点击恢复。"
-                          : "设为暂停。暂停后不再每日登录，密码错误也不会每天重试。"
+                          ? "状态为暂停，历史仍显示。点击恢复每日获取。"
+                          : "设为暂停。不再每日登录，历史记录仍显示。"
                       }
                       className={`h-7 px-2 rounded text-[11px] font-medium border ${
                         account.status === "paused"
@@ -1206,15 +1217,32 @@ export default function AccountRiskDataImport() {
                     >
                       {account.status === "paused" ? "已暂停" : "暂停"}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void setAccountStatus(account, account.status === "stopped" ? "active" : "stopped")}
+                      title={
+                        account.status === "stopped"
+                          ? "状态为停止，各页面不显示历史。点击后恢复每日获取并重新显示历史。"
+                          : "设为停止。不再每日登录，各页面也不再显示该账户的历史。"
+                      }
+                      className={`h-7 px-2 rounded text-[11px] font-medium border ${
+                        account.status === "stopped"
+                          ? "bg-rose-700 text-white border-rose-700"
+                          : "border-border text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {account.status === "stopped" ? "已停止" : "停止"}
+                    </button>
                     <Button
                       size="sm"
                       variant="outline"
                       className="h-7 text-xs"
                       disabled={isFetchingAllCfmmc || fetchingAccountId !== null}
                       onClick={() => {
-                        if (account.status === "paused") {
+                        if (account.status === "paused" || account.status === "stopped") {
                           const name = account.label || account.userId
-                          if (!confirm(`「${name}」已暂停。仍要现在登录获取吗？密码错误会再次被监控中心锁定。`)) return
+                          const state = account.status === "stopped" ? "已停止" : "已暂停"
+                          if (!confirm(`「${name}」${state}。仍要现在登录获取吗？密码错误会再次被监控中心锁定。`)) return
                         }
                         void fetchCfmmc(account.id)
                       }}

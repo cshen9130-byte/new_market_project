@@ -347,8 +347,10 @@ cron.schedule("30 18 * * 1-5", () => {
     })()
   }, { timezone: "Asia/Shanghai", recoverMissedExecutions: true })
 
-  // Daily at 03:00: refresh stock-market chart data (A-share crowding, board share, top stocks).
-  // Runs after macro ETL; ashare_daily incremental uses fast spot mode once caught up.
+  // Daily at 03:00: refresh stock-market chart data (A-share crowding, board share, top stocks,
+  // and the 国家队净申赎 series). Runs after macro ETL; ashare_daily incremental uses
+  // fast spot mode once caught up. national_team_etf is the first stock step so a
+  // long A-share backfill cannot starve that chart.
   cron.schedule("0 3 * * *", () => {
     void (async () => {
       try {
@@ -359,6 +361,20 @@ cron.schedule("30 18 * * 1-5", () => {
       }
     })()
   })
+
+  // 21:40 Beijing weekdays: SSE/SZSE ETF share files for the session are usually
+  // posted after the close. This advances the 国家队净申赎 chart the same evening.
+  // The 03:00 stock group runs the same step again if that evening file was late.
+  cron.schedule("40 21 * * 1-5", () => {
+    void (async () => {
+      try {
+        const { runScheduledNationalTeamEtl } = await import("./national-team-etl-job")
+        runScheduledNationalTeamEtl()
+      } catch (e) {
+        console.error("[national-team-etl] scheduler error:", e)
+      }
+    })()
+  }, { timezone: "Asia/Shanghai", recoverMissedExecutions: true })
 
   // 05:15 Beijing: rebuild CI011001 all-weather index and upsert daily levels.
   // Runs after 03:00 stock-market ETL so the 000300.SH splice is fresh.

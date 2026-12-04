@@ -10,6 +10,7 @@ import {
   compoundAccountRiskNav,
   type AccountRiskNavPoint,
 } from "@/lib/server/account-risk-nav"
+import { isStoppedCfmmcAccount } from "@/lib/server/account-risk-import"
 import { momDataErr, momDataOk, type MomDataEnvelope } from "@/lib/server/mom-data-api"
 import {
   handleAccountRiskExport,
@@ -266,7 +267,7 @@ async function listAccounts(record: Record<string, string | undefined>): Promise
      ORDER BY l.account_no
   `
   const rows = await q<Record<string, unknown>>(sql, params)
-  const accounts = rows.map((row) => {
+  const accounts = rows.filter((row) => !isStoppedCfmmcAccount(String(row.account_no ?? ""))).map((row) => {
     const clientName = String(row.client_name ?? "").trim()
     const companyRaw = String(row.company_name ?? "").trim()
     return {
@@ -324,6 +325,7 @@ async function positionHistorySpan(account: string): Promise<{
 }
 
 async function accountExists(account: string): Promise<boolean> {
+  if (isStoppedCfmmcAccount(account)) return false
   const rows = await q<{ ok: number }>(
     `SELECT 1 AS ok FROM public.cfmmc_daily_summary WHERE account_no = $1 AND ${ACCOUNT_OK} LIMIT 1`,
     [account],

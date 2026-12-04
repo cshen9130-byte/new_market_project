@@ -421,10 +421,7 @@ export function summarizeManageFee(
   full: string | null | undefined,
   rate: string | null | undefined,
 ): string | null {
-  const fromRate = parseManageRate(rate)
-  if (fromRate) return fromRate
   const s = String(full ?? "").trim()
-  if (!s) return null
   const classRates: string[] = []
   const cre = /([ABC])类[^。%；;\n]{0,28}?(\d+(?:\.\d+)?)\s*%/g
   let cm: RegExpExecArray | null
@@ -433,6 +430,9 @@ export function summarizeManageFee(
   }
   const uniqClass = uniqueKeepOrder(classRates)
   if (uniqClass.length >= 2) return uniqClass.join("/")
+  const fromRate = parseManageRate(rate)
+  if (fromRate) return fromRate
+  if (!s) return null
   const pcts = extractPercents(s)
   if (pcts.length) return pcts[0]
   const bare = formatBareFeeRate(s)

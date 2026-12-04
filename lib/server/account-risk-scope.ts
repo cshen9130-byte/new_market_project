@@ -3,7 +3,9 @@
  * Empty / "all" = every imported account (组合汇总).
  */
 import { AsyncLocalStorage } from "node:async_hooks"
-import { bookSource, listImportBooks, sourceFilesForBook, type ImportBookSource } from "@/lib/server/account-risk-books"
+import { bookSource, getImportBook, listImportBooks, sourceFilesForBook, type ImportBookSource } from "@/lib/server/account-risk-books"
+import { cfmmcAccountMatchesStopped } from "@/lib/server/cfmmc-account-status"
+import { stoppedCfmmcUserIds } from "@/lib/server/account-risk-import"
 
 type Scope = { account: string | null; book: string | null }
 const als = new AsyncLocalStorage<Scope>()
@@ -37,26 +39,51 @@ export function withCfmmcAccount<H extends (req: Request) => Promise<Response>>(
   return (async (req: Request) => als.run(parseScope(req), () => handler(req))) as H
 }
 
-/** `account_no = $n` or TRUE. Pushes onto params. */
-export function accountEq(params: unknown[], col = "account_no"): string {
-  const a = getCfmmcAccount()
-  if (!a) return "TRUE"
-  params.push(a)
-  return `${col} = $${params.length}`
+function andExcludeStoppedAccounts(params: unknown[], col: string): string {
+  const ids = stoppedCfmmcUserIds()
+  if (ids.length === 0) return ""
+  params.push(ids)
+  const n = params.length
+  const value = `btrim(${col}::text)`
+  return ` AND NOT EXISTS (
+    SELECT 1 FROM unnest($${n}::text[]) AS uid(id)
+    WHERE ${value} = id
+       OR id LIKE '%' || ${value}
+       OR ${value} LIKE '%' || id
+  )`
 }
 
-/** ` AND account_no = $n` or "". Pushes onto params. */
+/** `account_no = $n` or TRUE. 停止 accounts are excluded from both. Pushes onto params. */
+export function accountEq(params: unknown[], col = "account_no"): string {
+  const a = getCfmmcAccount()
+  if (a) {
+    if (cfmmcAccountMatchesStopped(a, stoppedCfmmcUserIds())) return "FALSE"
+    params.push(a)
+    return `${col} = $${params.length}`
+  }
+  const excluded = andExcludeStoppedAccounts(params, col)
+  return excluded ? `TRUE${excluded}` : "TRUE"
+}
+
+/** ` AND account_no = $n` or "". 停止 accounts are excluded from the all-accounts view. */
 export function andAccount(params: unknown[], col = "account_no"): string {
   const a = getCfmmcAccount()
-  if (!a) return ""
-  params.push(a)
-  return ` AND ${col} = $${params.length}`
+  if (a) {
+    if (cfmmcAccountMatchesStopped(a, stoppedCfmmcUserIds())) return " AND FALSE"
+    params.push(a)
+    return ` AND ${col} = $${params.length}`
+  }
+  return andExcludeStoppedAccounts(params, col)
 }
 
 /** Filter rows that came from a named import book's files. */
 export function andSourceBook(params: unknown[], col = "source_file"): string {
   const book = getCfmmcBook()
   if (!book) return ""
+  const meta = getImportBook(book)
+  if (meta?.cfmmcUserId && cfmmcAccountMatchesStopped(meta.cfmmcUserId, stoppedCfmmcUserIds())) {
+    return " AND FALSE"
+  }
   const files = sourceFilesForBook(book)
   if (files.length === 0) return " AND FALSE"
   params.push(files)
@@ -93,8 +120,10 @@ export type CfmmcAccountOption = {
 
 /** Imported books only, grouped by 拖入 / 邮箱 / 监控中心. No leftover 资金账号 stubs. */
 export async function listCfmmcAccounts(): Promise<CfmmcAccountOption[]> {
+  const stoppedIds = stoppedCfmmcUserIds()
   return listImportBooks()
     .filter((book) => book.files.length > 0)
+    .filter((book) => !book.cfmmcUserId || !cfmmcAccountMatchesStopped(book.cfmmcUserId, stoppedIds))
     .map((book) => ({
       accountNo: `book:${book.id}`,
       label: book.name,

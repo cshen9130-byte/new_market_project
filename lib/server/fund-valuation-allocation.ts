@@ -3455,17 +3455,16 @@ async function buildFofTrendAnalysis(
   if (fofSnapshots.length === 0) return null
 
   const beianCodes: string[] = []
-  const productNames: string[] = []
   for (const snapshot of fofSnapshots) {
     for (const h of dedupeFundHoldings(snapshot.holdings)) {
       const code = fundHoldingBeianCode(h)
-      const name = fundHoldingDisplayName(h)
       if (code) beianCodes.push(...strategyMatchCodes(code))
-      if (name) productNames.push(name)
     }
   }
 
-  const strategyMap = await loadCompanyStrategyBatch(beianCodes, productNames)
+  // Names go through sqlFundNameMatch and time out on a year of holdings (SAVW72).
+  // Codes hit type6 by register_number. Uncoded rows stay 未配置.
+  const strategyMap = await loadCompanyStrategyBatch(beianCodes, [])
 
   const underlyingMaps: Array<{ date: string; weights: Map<string, number> }> = []
   const strategyMaps: Array<{ date: string; weights: Map<string, number> }> = []
@@ -3523,17 +3522,16 @@ async function loadFundValuationTrendSnapshots(
   const to = toDate.slice(0, 10)
   if (!from || !to || from > to) return []
 
-  const { product_name, candidateCodes } = await resolveFundValuationCandidateCodes(rawBeianHao)
+  // Name scan is a separate fallback. OR-ing ILIKE into this query forces a
+  // sequential read of every 估值表 JSON and trips statement_timeout.
+  const { product_name, candidateCodes } = await resolveFundValuationCandidateCodes(rawBeianHao, {
+    skipNameScan: true,
+  })
   await ensureEmailValuationTable()
   await ensureEmailValuationHoldingsTables()
 
   const namePattern = product_name?.trim() ? `%${product_name.trim()}%` : null
   const recordParams: unknown[] = [candidateCodes]
-  let nameClause = ""
-  if (namePattern) {
-    recordParams.push(namePattern)
-    nameClause = `OR fund_name ILIKE $${recordParams.length}`
-  }
   recordParams.push(from, to)
   const fromIdx = recordParams.length - 1
   const toIdx = recordParams.length
@@ -3563,7 +3561,7 @@ async function loadFundValuationTrendSnapshots(
        custody_balance::text AS custody_balance,
        net_asset_value::text AS net_asset_value
      FROM ops_email_valuation_records
-     WHERE (product_code = ANY($1::text[]) ${nameClause})
+     WHERE product_code = ANY($1::text[])
        AND valuation_date >= $${fromIdx}::date
        AND valuation_date <= $${toIdx}::date
        AND ${hasHoldingsSql}
@@ -3747,6 +3745,26 @@ const EMPTY_PRODUCT_SCALE_TREND: ProductScaleTrendResult = {
 }
 
 /**
+ * Codes that identify this product's own 估值表. No fund-name scan:
+ * sqlFundNameMatch on ops_email_valuation_records reads the whole table and
+ * hits the 60s statement_timeout (SAVW72 持仓分析).
+ */
+async function productScaleCodes(rawBeianHao: string): Promise<string[]> {
+  const beian = (await resolveRouteFundIdFast(rawBeianHao)).trim()
+  const codes = new Set<string>()
+  if (beian) {
+    codes.add(beian)
+    codes.add(beian.toUpperCase())
+  }
+  const remapped = beian ? remapManagedProductBeianCode(beian) : null
+  if (remapped) codes.add(remapped)
+  const override = beian ? lookupManagedProductOverride(beian) : null
+  if (override?.beian_hao) codes.add(override.beian_hao)
+  for (const parent of shareClassParentBeianCodes(beian)) codes.add(parent)
+  return [...codes].map((c) => c.trim()).filter(Boolean)
+}
+
+/**
  * Product-level 总规模 from this fund's own 估值表 (基金资产净值).
  * Does not use a parent book's holding market value, or the sum of position 市值.
  */
@@ -3759,24 +3777,21 @@ async function loadProductScaleTrend(
   const to = toDate.slice(0, 10)
   if (!from || !to || from > to) return EMPTY_PRODUCT_SCALE_TREND
 
-  const { product_name, candidateCodes } = await resolveFundValuationCandidateCodes(rawBeianHao)
+  const codes = await productScaleCodes(rawBeianHao)
+  if (codes.length === 0) return EMPTY_PRODUCT_SCALE_TREND
   await ensureEmailValuationTable()
-  const { clause, params } = buildFundValuationRecordWhere(candidateCodes, product_name)
-  params.push(from, to)
-  const fromIdx = params.length - 1
-  const toIdx = params.length
 
   const rows = await query<{ valuation_date: string; net_asset_value: string | null }>(
     `SELECT DISTINCT ON (valuation_date)
        valuation_date::text AS valuation_date,
        net_asset_value::text AS net_asset_value
      FROM ops_email_valuation_records
-     WHERE ${clause}
-       AND valuation_date >= $${fromIdx}::date
-       AND valuation_date <= $${toIdx}::date
+     WHERE product_code = ANY($1::text[])
+       AND valuation_date >= $2::date
+       AND valuation_date <= $3::date
        AND net_asset_value > 1000
      ORDER BY valuation_date ASC, id DESC`,
-    params,
+    [codes, from, to],
   )
 
   const dates: string[] = []
@@ -3821,10 +3836,16 @@ export async function getFundValuationTrendAnalysis(
   }
 
   const snapshots = await loadFundValuationTrendSnapshots(rawBeianHao, fromDate, toDate)
-  const [fof_trend, scale_trend] = await Promise.all([
-    buildFofTrendAnalysis(snapshots),
-    loadProductScaleTrend(rawBeianHao, fromDate, toDate),
-  ])
+  const scale_trend = await loadProductScaleTrend(rawBeianHao, fromDate, toDate)
+  let fof_trend: FofTrendAnalysisResult | null = null
+  try {
+    fof_trend = await buildFofTrendAnalysis(snapshots)
+  } catch (err) {
+    console.warn(
+      "[valuation] fof trend skipped:",
+      err instanceof Error ? err.message : err,
+    )
+  }
   return {
     ...buildAllocationTrendFromSnapshots(snapshots, mode),
     sector_trend: buildSectorWeightTrend(snapshots),
@@ -3916,7 +3937,10 @@ function buildFundValuationRecordWhere(
   return { clause, params }
 }
 
-async function resolveFundValuationCandidateCodes(rawBeianHao: string): Promise<{
+async function resolveFundValuationCandidateCodes(
+  rawBeianHao: string,
+  options?: { skipNameScan?: boolean },
+): Promise<{
   beian_hao: string
   product_name: string | null
   candidateCodes: string[]
@@ -3929,7 +3953,9 @@ async function resolveFundValuationCandidateCodes(rawBeianHao: string): Promise<
   const override = lookupManagedProductOverride(beian_hao)
   if (override?.beian_hao) candidateCodes.add(override.beian_hao)
   await includeShareClassParentValuation(candidateCodes, beian_hao, product_name)
-  await enrichCandidateCodesFromValuationHistory(candidateCodes, product_name)
+  if (!options?.skipNameScan) {
+    await enrichCandidateCodesFromValuationHistory(candidateCodes, product_name)
+  }
   const targetLetter = shareClassLetterFromCode(beian_hao) || shareClassLetterFromName(product_name)
   if (targetLetter) {
     const self = beian_hao.trim().toUpperCase()

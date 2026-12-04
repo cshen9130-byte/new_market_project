@@ -1,14 +1,20 @@
 /**
- * Optional MOM sub-account filter (rx000, rx319, …).
+ * Optional MOM sub-account filter (rx000, rx319, …) and product-book filter.
  *
  * Absent / empty account param: callers see the same SQL and the same full-MOM
  * result as before. A selected account rewrites only FROM/JOIN reads of the
  * settlement tables that carry that account, and always against public.mom_*.
+ *
+ * Product book (`rx` 荣熙恒盈2号, `rc` 如川套利) is the same kind of opt-in.
+ * Absent book leaves the SQL unchanged. A selected book keeps rows whose
+ * account code starts with that prefix.
  */
 import { AsyncLocalStorage } from "node:async_hooks"
+import { type MomBookId } from "@/lib/ma/mom-book"
 import { accountNumericId } from "@/lib/ma/quant-accounts"
 
 const als = new AsyncLocalStorage<string | null>()
+const bookAls = new AsyncLocalStorage<MomBookId | null>()
 
 const ACCOUNT_TOKEN = /^(?:rx)?\d{1,8}$/i
 
@@ -28,6 +34,19 @@ export function getMomSubAccountId(): string | null {
 
 export function momSubAccountAlsRun<T>(accountId: string | null, fn: () => T): T {
   return als.run(accountId, fn)
+}
+
+export function getMomBookPrefix(): MomBookId | null {
+  return bookAls.getStore() ?? null
+}
+
+export function momBookAlsRun<T>(book: MomBookId | null, fn: () => T): T {
+  return bookAls.run(book, fn)
+}
+
+/** First two letters of the account code: rx311(投顾) and RX311 both match `rx`. */
+export function momBookPrefixSql(column: string, paramIndex: number): string {
+  return `lower(left(btrim(${column}::text), 2)) = $${paramIndex}`
 }
 
 type ScopedTable = { name: string; column: string }
@@ -73,15 +92,26 @@ export function momAccountEqualsSql(column: string, paramIndex: number): string 
 export function applyMomSubAccountSql(
   sql: string,
   params: unknown[] | undefined,
-  accountId: string,
+  accountId: string | null,
+  bookPrefix?: string | null,
 ): { sql: string; params: unknown[] | undefined } {
+  if (!accountId && !bookPrefix) return { sql, params }
   const tableAlt = SCOPED_TABLES.map((t) => t.name).join("|")
   const re = new RegExp(`(?:\\bpublic\\s*\\.\\s*)?\\b(${tableAlt})\\b`, "gi")
   const matches = [...sql.matchAll(re)]
   if (matches.length === 0) return { sql, params }
 
-  const nextParams = [...(params ?? []), accountId]
-  const paramIndex = nextParams.length
+  const nextParams = [...(params ?? [])]
+  let accountParamIndex = 0
+  let bookParamIndex = 0
+  if (accountId) {
+    nextParams.push(accountId)
+    accountParamIndex = nextParams.length
+  }
+  if (bookPrefix) {
+    nextParams.push(bookPrefix)
+    bookParamIndex = nextParams.length
+  }
   let out = ""
   let cursor = 0
   let wrapped = 0
@@ -104,7 +134,10 @@ export function applyMomSubAccountSql(
       consume = aliasMatch[0].length
     }
 
-    const pred = momAccountEqualsSql(spec.column, paramIndex)
+    const preds: string[] = []
+    if (accountId) preds.push(momAccountEqualsSql(spec.column, accountParamIndex))
+    if (bookPrefix) preds.push(momBookPrefixSql(spec.column, bookParamIndex))
+    const pred = preds.join(" AND ")
     out += sql.slice(cursor, index)
     out += `(SELECT * FROM public.${table} WHERE ${pred}) AS ${alias}`
     cursor = index + raw.length + consume
@@ -116,12 +149,13 @@ export function applyMomSubAccountSql(
   return { sql: out, params: nextParams }
 }
 
-/** No-op unless this request opted into a sub-account. */
+/** No-op unless this request opted into a sub-account or a product book. */
 export function scopeMomAccountQuery(
   sql: string,
   params?: unknown[],
 ): { sql: string; params?: unknown[] } {
   const id = getMomSubAccountId()
-  if (!id) return { sql, params }
-  return applyMomSubAccountSql(sql, params, id)
+  const book = getMomBookPrefix()
+  if (!id && !book) return { sql, params }
+  return applyMomSubAccountSql(sql, params, id, book)
 }

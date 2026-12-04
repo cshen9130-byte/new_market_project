@@ -2,7 +2,12 @@ import fs from "fs"
 import path from "path"
 import AdmZip from "adm-zip"
 import { NextResponse } from "next/server"
-import { isExcludedMomWorkbookName } from "@/lib/server/mom-data-standardize-names"
+import {
+  getMomRcDataBaseDir,
+  isExcludedMomWorkbookName,
+  parkRcWorkbook,
+  relocateRcWorkbooks,
+} from "@/lib/server/mom-data-standardize-names"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -60,10 +65,6 @@ export async function POST(request: Request) {
       if (entry.entryName.includes("__MACOSX") || path.basename(entry.entryName).startsWith(".")) {
         continue
       }
-      if (!entry.isDirectory && isExcludedMomWorkbookName(entry.entryName)) {
-        skipped.push(entry.entryName)
-        continue
-      }
 
       // Resolve target path and ensure it stays within BASE_DIR
       const targetPath = path.resolve(BASE_DIR, entry.entryName)
@@ -107,7 +108,10 @@ export async function POST(request: Request) {
             for (const f of fs.readdirSync(src)) {
               const sf = path.join(src, f)
               if (!fs.statSync(sf).isFile()) continue
-              if (isExcludedMomWorkbookName(f)) continue
+              if (isExcludedMomWorkbookName(f)) {
+                parkRcWorkbook(sf, s, getMomRcDataBaseDir())
+                continue
+              }
               fs.copyFileSync(sf, path.join(dest, f))
             }
             removeTree(src)
@@ -141,19 +145,31 @@ export async function POST(request: Request) {
       }
       for (const [dateKey, files] of Object.entries(looseByDate)) {
         const folderName = `恒2 ${dateKey}核算单`
-        const folderPath = path.join(BASE_DIR, folderName)
-        fs.mkdirSync(folderPath, { recursive: true })
-        for (const fname of files) {
-          const src = path.join(BASE_DIR, fname)
-          if (isExcludedMomWorkbookName(fname)) {
-            try { fs.unlinkSync(src) } catch { /* already gone */ }
-            skipped.push(fname)
-            continue
+        const rxFiles = files.filter((fname) => !isExcludedMomWorkbookName(fname))
+        const rcFiles = files.filter((fname) => isExcludedMomWorkbookName(fname))
+        if (rxFiles.length > 0) {
+          const folderPath = path.join(BASE_DIR, folderName)
+          fs.mkdirSync(folderPath, { recursive: true })
+          for (const fname of rxFiles) {
+            replaceFile(path.join(BASE_DIR, fname), path.join(folderPath, fname))
           }
-          replaceFile(src, path.join(folderPath, fname))
         }
-        if (!extractedFolders.includes(folderName)) extractedFolders.push(folderName)
+        if (rcFiles.length > 0) {
+          const rcBase = getMomRcDataBaseDir()
+          for (const fname of rcFiles) {
+            parkRcWorkbook(path.join(BASE_DIR, fname), folderName, rcBase)
+          }
+        }
+        if ((rxFiles.length > 0 || rcFiles.length > 0) && !extractedFolders.includes(folderName)) {
+          extractedFolders.push(folderName)
+        }
       }
+    }
+
+    const movedRc = relocateRcWorkbooks(BASE_DIR)
+    for (const rel of movedRc) {
+      const folder = rel.slice(0, rel.lastIndexOf("/"))
+      if (folder && !extractedFolders.includes(folder)) extractedFolders.push(folder)
     }
 
     return NextResponse.json({
