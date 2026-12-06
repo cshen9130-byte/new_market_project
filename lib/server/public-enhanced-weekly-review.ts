@@ -333,7 +333,7 @@ function methodologyRows(weekStart: string, weekEnd: string): Array<{ kind: "tit
     {
       kind: "pair",
       label: "超额收益",
-      text: "指数增强分组先把基金复权净值和基准收盘价各自归一，超额净值 = 基金归一净值 / 基准归一净值。各期超额是超额净值在 7 / 30 / 90 / 180 / 365 个自然日窗口上的涨跌幅。基准对齐到每个净值日当日或之前的最近收盘价。其他指增列绝对收益、近一年夏普和近一年卡玛。",
+      text: "指数增强分组先把基金复权净值和基准收盘价各自归一，超额净值 = 基金归一净值 / 基准归一净值。各期超额是超额净值在 7 / 30 / 90 / 180 / 365 个自然日窗口上的涨跌幅。基准对齐到每个净值日当日或之前的最近收盘价。今年以来超额收益用同一条超额净值，从上一自然年 12 月 31 日（或该日之前最近一点，不超过 45 天）算到期末，不是近一年超额。其他指增列绝对收益、今年以来收益、近一年夏普和近一年卡玛。今年以来收益是期末复权净值相对上一自然年 12 月 31 日的涨跌幅。",
     },
     {
       kind: "pair",
@@ -483,8 +483,8 @@ export async function generatePublicEnhancedWeeklyWorkbook(weekEndRaw: string): 
     const rows = groups.get(bucket) ?? []
     const mode: MetricMode = bucket === PUBLIC_ENHANCED_ABSOLUTE_BUCKET ? "absolute" : "excess"
     const headers = mode === "excess"
-      ? ["产品名称", "近一周超额收益", "近一月超额收益", "近三月超额收益", "近六月超额收益", "近六月超额最大回撤", "近一年超额收益", "近一年超额最大回撤"]
-      : ["产品名称", "近一周收益", "近一月收益", "近三月收益", "近六月收益", "近一年收益", "近一年夏普比率", "近一年卡玛比率"]
+      ? ["产品名称", "近一周超额收益", "近一月超额收益", "近三月超额收益", "近六月超额收益", "近六月超额最大回撤", "近一年超额收益", "近一年超额最大回撤", "今年以来超额收益"]
+      : ["产品名称", "近一周收益", "近一月收益", "近三月收益", "近六月收益", "近一年收益", "今年以来收益", "近一年夏普比率", "近一年卡玛比率"]
     const sorted = [...rows].sort((a, b) => {
       const left = mode === "excess" ? a.excess.ret_1w : a.ret.ret_1w
       const right = mode === "excess" ? b.excess.ret_1w : b.ret.ret_1w
@@ -505,17 +505,17 @@ export async function generatePublicEnhancedWeeklyWorkbook(weekEndRaw: string): 
       if (mode === "excess") {
         const values = [
           row.excess.ret_1w, row.excess.ret_1m, row.excess.ret_3m, row.excess.ret_6m,
-          row.excess_dd_6m, row.excess.ret_1y, row.excess_dd_1y,
+          row.excess_dd_6m, row.excess.ret_1y, row.excess_dd_1y, row.excess_ytd,
         ]
         values.forEach((value, col) => {
           const drawdown = col === 4 || col === 6
           set(index + 1, col + 1, value, bodyStyle(alt, drawdown ? undefined : signedColor(value), "0.00%"))
         })
       } else {
-        const values = [row.ret.ret_1w, row.ret.ret_1m, row.ret.ret_3m, row.ret.ret_6m, row.ret.ret_1y]
+        const values = [row.ret.ret_1w, row.ret.ret_1m, row.ret.ret_3m, row.ret.ret_6m, row.ret.ret_1y, row.ret_ytd]
         values.forEach((value, col) => set(index + 1, col + 1, value, bodyStyle(alt, signedColor(value), "0.00%")))
-        set(index + 1, 6, row.sharpe_1y, bodyStyle(alt, undefined, "0.0000"))
-        set(index + 1, 7, row.calmar_1y, bodyStyle(alt, undefined, "0.0000"))
+        set(index + 1, 7, row.sharpe_1y, bodyStyle(alt, undefined, "0.0000"))
+        set(index + 1, 8, row.calmar_1y, bodyStyle(alt, undefined, "0.0000"))
       }
     })
     const name = sheetName(seq, bucket)
@@ -524,7 +524,7 @@ export async function generatePublicEnhancedWeeklyWorkbook(weekEndRaw: string): 
       title: bucket,
       aoa,
       styles,
-      cols: [28, 16, 16, 16, 16, 18, 16, 18],
+      cols: [28, ...headers.slice(1).map(() => 16)],
       rowHeight: 27,
     })
     tocRows.push([seq, name, bucket, sorted.length, headers.length])

@@ -22,9 +22,15 @@ function monthsBefore(ymd: string, months: number): string {
   return shifted.toISOString().slice(0, 10)
 }
 
-function latestZoom(dates: string[], months: number): { start: string; end: string } {
+type WindowPreset = 6 | 12 | 36 | "ytd"
+
+function presetZoom(dates: string[], preset: WindowPreset): { start: string; end: string } {
   const end = dates[dates.length - 1] ?? ""
-  const cutoff = end ? monthsBefore(end, months) : ""
+  const cutoff = !end
+    ? ""
+    : preset === "ytd"
+      ? `${end.slice(0, 4)}-01-01`
+      : monthsBefore(end, preset)
   const start = dates.find((date) => date >= cutoff) ?? dates[0] ?? ""
   return { start, end }
 }
@@ -135,7 +141,7 @@ export function WeeklyReviewStrategyNavChart({
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(true)
   const [alignStart, setAlignStart] = useState(true)
-  const [months, setMonths] = useState<6 | 12 | 36>(6)
+  const [months, setMonths] = useState<WindowPreset>(6)
   const [windowRange, setWindowRange] = useState<{ start: string; end: string } | null>(null)
   const [selected, setSelected] = useState<Set<string> | null>(null)
   const [universe, setUniverse] = useState<WeeklyReviewStrategyNavUniverse>("market")
@@ -230,7 +236,7 @@ export function WeeklyReviewStrategyNavChart({
     const split = dark ? "#3f3f46" : "#e4e4e7"
     const dates = payload.dates
     datesRef.current = dates
-    const zoom = windowRange ?? latestZoom(dates, months)
+    const zoom = windowRange ?? presetZoom(dates, months)
     const [i0, i1] = sliceBounds(dates, zoom.start, zoom.end)
     const on = selected ?? new Set(shown.map((item) => item.bucket))
     const series = shown.flatMap((item, index) => {
@@ -346,11 +352,11 @@ export function WeeklyReviewStrategyNavChart({
     setWindowRange((current) => (current && current.start === start && current.end === end ? current : { start, end }))
   }, [])
 
-  const preset = (next: 6 | 12 | 36) => {
+  const preset = (next: WindowPreset) => {
     setMonths(next)
     setWindowRange(null)
   }
-  const presetOn = (next: 6 | 12 | 36) => !windowRange && months === next
+  const presetOn = (next: WindowPreset) => !windowRange && months === next
 
   function toggleAll() {
     if (allOn) setSelected(new Set())
@@ -390,6 +396,7 @@ export function WeeklyReviewStrategyNavChart({
             [6, "近6月"],
             [12, "近1年"],
             [36, "近3年"],
+            ["ytd", "今年以来"],
           ] as const).map(([value, label]) => (
             <button
               key={value}

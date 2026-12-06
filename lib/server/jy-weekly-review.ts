@@ -18,6 +18,7 @@ import {
 } from "@/lib/ma/weekly-review-pools"
 import { formatWeekReturnTopShare, medianOf, mergeWeeklyReviewInvestedRows, weekReturnTopShare } from "@/lib/ma/weekly-review-invested-median"
 import { meanOf, takeBestByWeek } from "@/lib/ma/weekly-review-public-rows"
+import { YTD_BASE_SLACK_DAYS, ytdAnchorDate, ytdReturnFromValues, ytdReturnOnSeries } from "@/lib/ma/weekly-review-ytd"
 import { WEEKLY_ROW_SOURCE, joinWeeklyRowSources, xiaoheNameKey, type WeeklyRowSource } from "@/lib/ma/xiaohe-weekly-rows"
 import {
   buildWeeklyReviewMarketChartTables,
@@ -39,6 +40,7 @@ import {
   calcPeriodReturnsFromHistory,
   calendarDaysBetween,
   calcReturn,
+  capPeriodReturnByDrawdown,
   computeOneYearRiskMetrics,
   enrichReturnNavSeries,
   expandBeiansWithShareClassFamily,
@@ -117,6 +119,10 @@ export type FundMetrics = {
   mode: MetricMode
   ret: Record<PeriodKey, number | null>
   excess: Record<PeriodKey, number | null>
+  /** 今年以来绝对收益. Not 近一年. */
+  ret_ytd: number | null
+  /** 今年以来超额. Not 近一年超额. */
+  excess_ytd: number | null
   excess_dd_6m: number | null
   excess_dd_1y: number | null
   sharpe_1y: number | null
@@ -437,6 +443,23 @@ function navValue(p: NavPoint | null | undefined): number | null {
   return Number.isFinite(v) && v > 0 ? v : null
 }
 
+/** 今年以来绝对收益. A loss larger than this series' drawdown is left empty. */
+export function ytdReturnFromHistory(historyAsc: NavPoint[], asOf: string): number | null {
+  const history = enrichReturnNavSeries(historyAsc)
+  const points = history.flatMap((point) => {
+    const value = navValue(point)
+    return value == null ? [] : [{ nav_date: point.nav_date, value }]
+  })
+  const ret = ytdReturnFromValues(points, asOf)
+  if (ret == null || ret >= -0.001) return ret
+  const end = points.filter((point) => point.nav_date <= asOf).at(-1)
+  if (!end) return ret
+  const anchor = ytdAnchorDate(end.nav_date)
+  const base = [...points].reverse().find((point) => point.nav_date <= anchor)
+  if (!base) return ret
+  return capPeriodReturnByDrawdown(ret, history, end.nav_date, calendarDaysBetween(end.nav_date, base.nav_date))
+}
+
 function closeOnOrBefore(series: Map<string, number>, date: string): { date: string; value: number } | null {
   let best: { date: string; value: number } | null = null
   for (const [d, v] of series) {
@@ -602,15 +625,19 @@ function excessWindows(
   asOf: string,
 ): {
   excess: Record<PeriodKey, number | null>
+  excess_ytd: number | null
   excess_dd_6m: number | null
   excess_dd_1y: number | null
 } {
   const empty = {
     excess: { ret_1w: null, ret_1m: null, ret_3m: null, ret_6m: null, ret_1y: null } as Record<PeriodKey, number | null>,
+    excess_ytd: null,
     excess_dd_6m: null,
     excess_dd_1y: null,
   }
-  const since = addDays(asOf, 365)
+  const rollingSince = addDays(asOf, 365)
+  const ytdSince = addDays(ytdAnchorDate(asOf), YTD_BASE_SLACK_DAYS)
+  const since = rollingSince < ytdSince ? rollingSince : ytdSince
   const slice = fundHist.filter((p) => p.nav_date >= since && p.nav_date <= asOf)
   if (slice.length < 2 || bench.size < 2) return empty
   const dates = slice.map((p) => p.nav_date)
@@ -632,6 +659,11 @@ function excessWindows(
   if (excessVals.length < 2) return empty
   const latestDate = excessDates.filter((d) => d <= asOf).at(-1) ?? asOf
   const weekStart = mondayOfWeek(asOf)
+  const fundYtdPoints = slice.flatMap((point) => {
+    const value = navValue(point)
+    return value == null ? [] : [{ nav_date: point.nav_date, value }]
+  })
+  const fundYtd = ytdReturnFromValues(fundYtdPoints, asOf)
 
   const dd = (days: number): number | null => {
     const w = windowSlice(excessDates, excessVals, latestDate, days)
@@ -647,6 +679,7 @@ function excessWindows(
       ret_6m: periodReturnAt(excessDates, excessVals, asOf, 180),
       ret_1y: periodReturnAt(excessDates, excessVals, asOf, 365),
     },
+    excess_ytd: fundYtd == null ? null : ytdReturnOnSeries(excessDates, excessVals, asOf, { continuous: false }),
     excess_dd_6m: dd(180),
     excess_dd_1y: dd(365),
   }
@@ -1136,6 +1169,7 @@ export async function computeFundMetrics(
     const ret = latest
       ? calcPeriodReturnsFromHistory(history, unitNav, retAsOf, latest)
       : { ret_1w: null, ret_1m: null, ret_3m: null, ret_6m: null, ret_1y: null }
+    const ret_ytd = latest ? ytdReturnFromHistory(history, retAsOf) : null
     // 近一周 must end on a print inside the report week. A 9/18 NAV is last week, not 9/21–9/25.
     if (!latest || latest.nav_date < mondayOfWeek(asOf)) ret.ret_1w = null
     const risk = mode === "absolute"
@@ -1145,6 +1179,7 @@ export async function computeFundMetrics(
     let excess: Record<PeriodKey, number | null> = {
       ret_1w: null, ret_1m: null, ret_3m: null, ret_6m: null, ret_1y: null,
     }
+    let excess_ytd: number | null = null
     let excess_dd_6m: number | null = null
     let excess_dd_1y: number | null = null
     if (mode === "excess") {
@@ -1152,6 +1187,7 @@ export async function computeFundMetrics(
       if (bench) {
         const win = excessWindows(history, bench, asOf)
         excess = win.excess
+        excess_ytd = win.excess_ytd
         excess_dd_6m = win.excess_dd_6m
         excess_dd_1y = win.excess_dd_1y
       }
@@ -1164,6 +1200,8 @@ export async function computeFundMetrics(
       mode,
       ret,
       excess,
+      ret_ytd,
+      excess_ytd,
       excess_dd_6m,
       excess_dd_1y,
       sharpe_1y: isPlausibleRiskRatio(risk.sharpe_1y) ? risk.sharpe_1y : null,
@@ -1290,6 +1328,8 @@ export function aggregateMetrics(
       ret_6m: period("ret_6m", "excess"),
       ret_1y: period("ret_1y", "excess"),
     },
+    ret_ytd: pick(rows.map((row) => row.ret_ytd)),
+    excess_ytd: pick(rows.map((row) => row.excess_ytd)),
     excess_dd_6m: pick(rows.map((row) => row.excess_dd_6m)),
     excess_dd_1y: pick(rows.map((row) => row.excess_dd_1y)),
     sharpe_1y: pick(rows.map((row) => row.sharpe_1y)),
@@ -1473,12 +1513,12 @@ export function buildWeeklyReviewMethodologyRows(weekStart: string, weekEnd: str
     {
       kind: "pair",
       label: "指标选择",
-      text: "指数增强类分组（名称以「指增」结尾，以及高换手、中换手、低换手）列超额收益和超额最大回撤。空气指增，以及量化中性、强势股、择时择股、转债、打板、DMA、股票多空等分组列绝对收益、近一年夏普和近一年卡玛。",
+      text: "指数增强类分组（名称以「指增」结尾，以及高换手、中换手、低换手）列超额收益和超额最大回撤。空气指增，以及量化中性、强势股、择时择股、转债、打板、DMA、股票多空等分组列绝对收益、近一年夏普和近一年卡玛。每一张策略表都另列今年以来：指增表为今年以来超额收益，其余表为今年以来收益。",
     },
     {
       kind: "pair",
       label: "绝对收益",
-      text: "近一周 / 近一月 / 近三月 / 近六月 / 近一年分别对应期末净值日前 7 / 30 / 90 / 180 / 365 个自然日。收益 = 期末复权净值 / 期初复权净值 − 1。期初取目标日当日或之前最近一条净值。近一周的期末必须落在统计区间内，否则留空。近一周要求期初与期末处于约 ±6% 的同一份额尺度，近一月约 ±10%，更长区间在净值路径连续时允许复利后的涨跌，否则约 ±15%。跌幅若大于该净值序列的最大回撤，单元格留空。",
+      text: "近一周 / 近一月 / 近三月 / 近六月 / 近一年分别对应期末净值日前 7 / 30 / 90 / 180 / 365 个自然日。收益 = 期末复权净值 / 期初复权净值 − 1。期初取目标日当日或之前最近一条净值。近一周的期末必须落在统计区间内，否则留空。近一周要求期初与期末处于约 ±6% 的同一份额尺度，近一月约 ±10%，更长区间在净值路径连续时允许复利后的涨跌，否则约 ±15%。跌幅若大于该净值序列的最大回撤，单元格留空。今年以来收益是期末复权净值相对上一自然年 12 月 31 日（或该日之前最近一条净值，不超过 45 天）的涨跌幅，不是近一年。没有跨年净值、年末前空档过长，或区间内净值出现份额拼接时留空。",
     },
     {
       kind: "pair",
@@ -1493,7 +1533,7 @@ export function buildWeeklyReviewMethodologyRows(weekStart: string, weekEnd: str
     {
       kind: "pair",
       label: "超额收益",
-      text: "先把基金复权净值和基准收盘价各自归一到近一年窗口内的首个有效点，超额净值 = 基金归一净值 / 基准归一净值。基准对齐到每个基金净值日当日或之前的最近收盘价。各期超额 = 超额净值的区间涨跌幅，窗口同样是 7 / 30 / 90 / 180 / 365 个自然日。近一周超额只在期末净值日落在统计区间内时计算，期末早于该周周一则留空。回看日若落在净值空档中，近一月及以上改用空档之后、且仍覆盖该窗口大部分的第一条净值；近一周在期末已落在统计区间内时，退回到期末的前一条净值。覆盖不足时留空。",
+      text: "先把基金复权净值和基准收盘价各自归一到近一年窗口内的首个有效点，超额净值 = 基金归一净值 / 基准归一净值。基准对齐到每个基金净值日当日或之前的最近收盘价。各期超额 = 超额净值的区间涨跌幅，窗口同样是 7 / 30 / 90 / 180 / 365 个自然日。近一周超额只在期末净值日落在统计区间内时计算，期末早于该周周一则留空。回看日若落在净值空档中，近一月及以上改用空档之后、且仍覆盖该窗口大部分的第一条净值；近一周在期末已落在统计区间内时，退回到期末的前一条净值。覆盖不足时留空。今年以来超额收益用同一条超额净值，从上一自然年 12 月 31 日（或该日之前最近一点，不超过 45 天）算到期末，不是近一年超额。",
     },
     {
       kind: "pair",
@@ -1866,8 +1906,8 @@ export async function generateJyWeeklyReviewWorkbook(weekEndRaw: string, poolsIn
     )
     const mode = metricModeForBucket(bucket)
     const headers = mode === "excess"
-      ? ["产品名称", "近一周超额收益", "近一月超额收益", "近三月超额收益", "近六月超额收益", "近六月超额最大回撤", "近一年超额收益", "近一年超额最大回撤", "近一周分位数", "是否在跟踪池", "来源"]
-      : ["产品名称", "近一周收益", "近一月收益", "近三月收益", "近六月收益", "近一年收益", "近一年夏普比率", "近一年卡玛比率", "近一周分位数", "是否在跟踪池", "来源"]
+      ? ["产品名称", "近一周超额收益", "近一月超额收益", "近三月超额收益", "近六月超额收益", "近六月超额最大回撤", "近一年超额收益", "近一年超额最大回撤", "今年以来超额收益", "近一周分位数", "是否在跟踪池", "来源"]
+      : ["产品名称", "近一周收益", "近一月收益", "近三月收益", "近六月收益", "近一年收益", "今年以来收益", "近一年夏普比率", "近一年卡玛比率", "近一周分位数", "是否在跟踪池", "来源"]
     const weekOf = (row: FundMetrics) => (mode === "excess" ? row.excess.ret_1w : row.ret.ret_1w)
     const sorted = [...merged].sort((a, b) => (weekOf(b.row) ?? -Infinity) - (weekOf(a.row) ?? -Infinity))
     const weekValues = sorted.map((line) => weekOf(line.row))
@@ -2018,22 +2058,22 @@ export async function generateJyWeeklyReviewWorkbook(weekEndRaw: string, poolsIn
       if (mode === "excess") {
         const vals = [
           row.excess.ret_1w, row.excess.ret_1m, row.excess.ret_3m, row.excess.ret_6m,
-          row.excess_dd_6m, row.excess.ret_1y, row.excess_dd_1y,
+          row.excess_dd_6m, row.excess.ret_1y, row.excess_dd_1y, row.excess_ytd,
         ]
         vals.forEach((v, ci) => {
           const isDd = ci === 4 || ci === 6
           set(i + 1, ci + 1, v, paint(line.kind, line.alt, isDd ? undefined : signedColor(v), "0.00%"))
         })
       } else {
-        const pcts = [row.ret.ret_1w, row.ret.ret_1m, row.ret.ret_3m, row.ret.ret_6m, row.ret.ret_1y]
+        const pcts = [row.ret.ret_1w, row.ret.ret_1m, row.ret.ret_3m, row.ret.ret_6m, row.ret.ret_1y, row.ret_ytd]
         pcts.forEach((v, ci) => set(i + 1, ci + 1, v, paint(line.kind, line.alt, signedColor(v), "0.00%")))
-        set(i + 1, 6, row.sharpe_1y, paint(line.kind, line.alt, undefined, "0.0000"))
-        set(i + 1, 7, row.calmar_1y, paint(line.kind, line.alt, undefined, "0.0000"))
+        set(i + 1, 7, row.sharpe_1y, paint(line.kind, line.alt, undefined, "0.0000"))
+        set(i + 1, 8, row.calmar_1y, paint(line.kind, line.alt, undefined, "0.0000"))
       }
-      set(i + 1, 8, formatWeekReturnTopShare(line.share), paint(line.kind, line.alt, percentileColor(line.share)))
+      set(i + 1, 9, formatWeekReturnTopShare(line.share), paint(line.kind, line.alt, percentileColor(line.share)))
       const origin = originOf(line.kind, row)
-      set(i + 1, 9, origin.inPool, paint(line.kind, line.alt))
-      set(i + 1, 10, origin.source, paint(line.kind, line.alt))
+      set(i + 1, 10, origin.inPool, paint(line.kind, line.alt))
+      set(i + 1, 11, origin.source, paint(line.kind, line.alt))
     })
     const name = sheetName(seq, bucket)
     strategySheetNames.push(name)

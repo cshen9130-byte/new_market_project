@@ -422,12 +422,12 @@ function buildFuturesMethodologyRows(weekStart: string, weekEnd: string, poolsIn
     {
       kind: "pair",
       label: "指标选择",
-      text: "量化期货和主观期货这两套表都按绝对收益展示，不减股票指数或南华商品指数。每一张表列出近一周、近一月、近三月、近六月、近一年收益，以及近一年夏普比率和近一年卡玛比率。",
+      text: "量化期货和主观期货这两套表都按绝对收益展示，不减股票指数或南华商品指数。每一张表列出近一周、近一月、近三月、近六月、近一年收益、今年以来收益，以及近一年夏普比率和近一年卡玛比率。",
     },
     {
       kind: "pair",
       label: "绝对收益",
-      text: "近一周 / 近一月 / 近三月 / 近六月 / 近一年分别对应期末净值日前 7 / 30 / 90 / 180 / 365 个自然日。收益 = 期末复权净值 / 期初复权净值 − 1。近一周的期末必须落在统计区间内，否则留空。",
+      text: "近一周 / 近一月 / 近三月 / 近六月 / 近一年分别对应期末净值日前 7 / 30 / 90 / 180 / 365 个自然日。收益 = 期末复权净值 / 期初复权净值 − 1。近一周的期末必须落在统计区间内，否则留空。今年以来收益是期末复权净值相对上一自然年 12 月 31 日（或该日之前最近一条净值，不超过 45 天）的涨跌幅，不是近一年。没有跨年净值、年末前空档过长，或区间内净值出现份额拼接时留空。",
     },
     {
       kind: "pair",
@@ -797,7 +797,7 @@ export async function generateJyFuturesWeeklyReviewWorkbook(weekEndRaw: string, 
       (invested?.groups.find((group) => group.bucket === bucket)?.products ?? []).map((product) => product.code),
       invested?.metrics ?? [],
     )
-    const headers = ["产品名称", "近一周收益", "近一月收益", "近三月收益", "近六月收益", "近一年收益", "近一年夏普比率", "近一年卡玛比率", "近一周分位数", "是否在跟踪池", "来源"]
+    const headers = ["产品名称", "近一周收益", "近一月收益", "近三月收益", "近六月收益", "近一年收益", "今年以来收益", "近一年夏普比率", "近一年卡玛比率", "近一周分位数", "是否在跟踪池", "来源"]
     const sorted = [...merged].sort((a, b) => (b.row.ret.ret_1w ?? -Infinity) - (a.row.ret.ret_1w ?? -Infinity))
     const weekValues = sorted.map((line) => line.row.ret.ret_1w)
     const poolSource = groups.get(bucket) ?? []
@@ -899,14 +899,14 @@ export async function generateJyFuturesWeeklyReviewWorkbook(weekEndRaw: string, 
       const row = line.row
       const alt = i % 2 === 0
       set(i + 1, 0, row.name, paint(line.kind, alt))
-      const pcts = [row.ret.ret_1w, row.ret.ret_1m, row.ret.ret_3m, row.ret.ret_6m, row.ret.ret_1y]
+      const pcts = [row.ret.ret_1w, row.ret.ret_1m, row.ret.ret_3m, row.ret.ret_6m, row.ret.ret_1y, row.ret_ytd]
       pcts.forEach((v, ci) => set(i + 1, ci + 1, v, paint(line.kind, alt, signedColor(v), "0.00%")))
-      set(i + 1, 6, row.sharpe_1y, paint(line.kind, alt, undefined, "0.0000"))
-      set(i + 1, 7, row.calmar_1y, paint(line.kind, alt, undefined, "0.0000"))
-      set(i + 1, 8, formatWeekReturnTopShare(line.share), paint(line.kind, alt, percentileColor(line.share)))
+      set(i + 1, 7, row.sharpe_1y, paint(line.kind, alt, undefined, "0.0000"))
+      set(i + 1, 8, row.calmar_1y, paint(line.kind, alt, undefined, "0.0000"))
+      set(i + 1, 9, formatWeekReturnTopShare(line.share), paint(line.kind, alt, percentileColor(line.share)))
       const origin = originOf(line.kind, row)
-      set(i + 1, 9, origin.inPool, paint(line.kind, alt))
-      set(i + 1, 10, origin.source, paint(line.kind, alt))
+      set(i + 1, 10, origin.inPool, paint(line.kind, alt))
+      set(i + 1, 11, origin.source, paint(line.kind, alt))
     })
     const name = bucket.slice(0, 31)
     strategySheetNames.push(name)

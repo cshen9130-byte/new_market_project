@@ -47,6 +47,8 @@ function metricsFromPublished(name: string, bucket: string, row: ImaRankRow): Fu
     mode,
     ret: mode === "absolute" ? { ...body.ret } : { ...blank },
     excess: mode === "excess" ? { ...blank, ret_1w: body.excess.ret_1w } : { ...blank },
+    ret_ytd: null,
+    excess_ytd: null,
     excess_dd_6m: null,
     excess_dd_1y: null,
     sharpe_1y: null,

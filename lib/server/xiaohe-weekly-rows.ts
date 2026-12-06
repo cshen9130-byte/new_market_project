@@ -74,6 +74,8 @@ function metricsFromPublished(
     mode,
     ret: mode === "absolute" ? { ...published.ret } : { ...blank },
     excess: mode === "excess" ? { ...published.excess } : { ...blank },
+    ret_ytd: null,
+    excess_ytd: null,
     excess_dd_6m: null,
     excess_dd_1y: null,
     sharpe_1y: null,
@@ -209,9 +211,14 @@ export async function loadXiaoheWeeklyRows(weekEnd: string): Promise<XiaoheWeekl
     const dedupe = dbComparable && row.beian ? `${row.bucket}\0${row.beian}` : `${row.bucket}\0${row.nameKey}`
     if (emitted.has(dedupe)) continue
     emitted.add(dedupe)
+    const metrics = metricsFromPublished(row.product, row.beian ?? "", row.bucket, mode, merged)
+    if (database) {
+      metrics.ret_ytd = mode === "absolute" ? database.ret_ytd : null
+      metrics.excess_ytd = mode === "excess" ? database.excess_ytd : null
+    }
     out.push({
       bucket: row.bucket,
-      metrics: metricsFromPublished(row.product, row.beian ?? "", row.bucket, mode, merged),
+      metrics,
       fromDatabase: dbComparable != null && chooseXiaoheMetrics(mode, dbComparable, null) === "database",
       nameKey: row.nameKey,
     })

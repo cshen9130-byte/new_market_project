@@ -75,7 +75,7 @@ function asComparable(row: FundMetrics): XiaoheComparable {
   }
 }
 
-function metricsFromMerged(name: string, beian: string, merged: XiaoheComparable): FundMetrics {
+function metricsFromMerged(name: string, beian: string, merged: XiaoheComparable, retYtd: number | null): FundMetrics {
   return {
     beian_hao: beian,
     name,
@@ -83,6 +83,8 @@ function metricsFromMerged(name: string, beian: string, merged: XiaoheComparable
     mode: "absolute",
     ret: { ...merged.ret },
     excess: { ...emptyXiaohePeriods() },
+    ret_ytd: retYtd,
+    excess_ytd: null,
     excess_dd_6m: null,
     excess_dd_1y: null,
     sharpe_1y: merged.sharpe_1y,
@@ -274,7 +276,7 @@ export async function loadFuturesExternalRows(
     if (!merged) return
     out.push({
       source,
-      metrics: metricsFromMerged(row.label, row.fund.beian, merged),
+      metrics: metricsFromMerged(row.label, row.fund.beian, merged, database?.ret_ytd ?? null),
       nameKey: xiaoheNameKey(row.label),
       l2: row.fund.l2,
       l3: row.fund.l3,
