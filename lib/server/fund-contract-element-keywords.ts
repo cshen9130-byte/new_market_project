@@ -186,6 +186,7 @@ function hasNumericCarryRate(s: string): boolean {
   if (/[ABC]类(?:超额)?计提\s*[1-9]\d/.test(s)) return true
   if (/[×x*]\s*[1-9]\d(?:\.\d+)?\s*%/.test(s)) return true
   if (/部分的\s*[1-9]\d(?:\.\d+)?\s*%/.test(s)) return true
+  if (/全部收益的\s*[1-9]\d(?:\.\d+)?\s*%/.test(s)) return true
   return false
 }
 
@@ -215,13 +216,18 @@ export function summarizeFeePayDesc(text: string): string | null {
     if (floor) return floor.desc
   }
   if (classBits.length) {
+    const flat = flattenCjk(text)
     const hasBench = classFees.some((f) => f.hurdlePct != null && parseFloat(f.hurdlePct) > 0)
-    const prefix = hasBench
-      ? "按业绩基准计提，"
-      : classBits.length > 1
-        ? "按实际收益率计提，"
-        : "按超额收益计提，"
-    return `${prefix}${classBits.join("；")}。`.slice(0, 90)
+    const index = flat.match(/超过同期(中证\s*\d+\s*指数)/)
+    const noLoss = /不得产生亏损/.test(flat)
+    const prefix = index
+      ? `超过${index[1].replace(/\s/g, "")}计提${noLoss ? "，计提后该笔份额不得亏损" : ""}；`
+      : hasBench
+        ? "按业绩基准计提，"
+        : classBits.length > 1
+          ? "按实际收益率计提，"
+          : "按超额收益计提，"
+    return `${prefix}${classBits.join("；")}。`.slice(0, 240)
   }
   const { bench, rate } = formulaBenchRate(text)
   if (!bench && !rate) return null
@@ -310,6 +316,7 @@ export function hasConcreteOpenSchedule(value: string | null | undefined): boole
   if (!compact) return false
   if (weekdaysInOpenDayText(compact).length) return true
   if (/每(?:个自然)?周的?最后/.test(compact) && /(?:工作|交易)日/.test(compact)) return true
+  if (/每(?:个自然)?周的?前[0-9一二两三]+个工作日/.test(compact)) return true
   if (/每(?:个自然)?周的?第[0-9一二三四五六七八九十、,，和\-至到]+个(?:工作|交易)日/.test(compact)) return true
   if (/每(?:自然)?月/.test(compact) && /(?:工作|交易)日/.test(compact)) return true
   if (/每(?:自然)?季度|每季度/.test(compact) && /(?:开放|工作日|交易日)/.test(compact)) return true
@@ -358,6 +365,12 @@ function summarizeConcreteOpenDay(window: string): string | null {
   }
   if (/每(?:个自然)?周的?最后(?:一个)?工作日|每周最后(?:一个)?工作日/.test(compact)) {
     return "每周最后一个工作日"
+  }
+  const leadingWork = compact.match(/每(?:个自然)?周的?前([0-9一二两三]+)个工作日/)
+  if (leadingWork?.[1]) return `每个自然周的前${leadingWork[1]}个工作日`
+  if (/每(?:个自然)?周的?周[一1]/.test(compact) && /非工作日/.test(compact) && /顺延/.test(compact)) {
+    const noLater = /无下一个工作日/.test(compact) ? "，本周无下一个工作日则不开放" : ""
+    return `每个自然周的周一，非工作日顺延至本周下一个工作日${noLater}`
   }
   const nthWork = compact.match(/每(?:个自然)?周的?第([0-9一二三四五六七八九十、,，和\-至到]+)个工作日/)
   if (nthWork?.[1]) return `每周第${nthWork[1].replace(/[和]/g, "、")}个工作日`
@@ -522,6 +535,14 @@ export function extractRiskLevelFromText(text: string): string | null {
 
 export function extractLockPeriodFromText(text: string): string | null {
   const s = flatten(text)
+  const staffMonths = s.match(/(?:跟投的份额设有锁定期|管理人及其员工跟投[^。]{0,24}?锁定期)\s*(\d+)\s*个?月/)
+  const investorMonths = s.match(/除基金管理人及其员工之外[^。]{0,80}?锁定期\s*(\d+)\s*个?月/)
+  if (investorMonths?.[1] && staffMonths?.[1]) {
+    return `基金份额锁定期${investorMonths[1]}个月；基金管理人及其员工跟投份额锁定期${staffMonths[1]}个月`
+  }
+  if (staffMonths?.[1] && /不设置份额锁定期/.test(s)) {
+    return `除基金管理人及其员工跟投份额锁定期${staffMonths[1]}个月外，不设置份额锁定期`
+  }
   if (/份额锁定期\s*[:：]?\s*(不设置|无|无锁定期)/.test(s)) return "不设置"
 
   const soft = s.match(/软锁\s*(\d+)\s*个?月/)
@@ -536,7 +557,9 @@ export function extractLockPeriodFromText(text: string): string | null {
     || s.match(/锁定期[限]?\s*[为是：:]?\s*[【\[［]?\s*(\d+)\s*[】\]］]?\s*个?月/)
   if (months?.[1] && !/流通受限|限售|股票|估值/.test(nearby(s, months.index ?? 0, 40, 40))) {
     const idx = months.index ?? 0
-    if (!looksLikeGlossary(s, idx) && !/针对每一基金份额设有限制赎回/.test(nearby(s, idx, 20, 40))) {
+    const around = nearby(s, idx, 40, 24)
+    const staffOnly = /跟投|管理人及其员工/.test(around) && !/员工之外/.test(around)
+    if (!staffOnly && !looksLikeGlossary(s, idx) && !/针对每一基金份额设有限制赎回/.test(nearby(s, idx, 20, 40))) {
       return `${months[1].replace(/\s/g, "")}个月`
     }
   }
@@ -605,6 +628,7 @@ function classSectionWindow(text: string, cls: string): string | null {
     `[${others}]\\s*类(?:基金)?份额|[${others}]\\s*份额(?!持有)|业绩报酬的支付`,
   )
   let fallback: string | null = null
+  let best: { window: string; score: number } | null = null
   let match: RegExpExecArray | null
   while ((match = re.exec(text)) !== null) {
     if (looksLikeToc(text, match.index) || looksLikeGlossary(text, match.index)) continue
@@ -619,13 +643,19 @@ function classSectionWindow(text: string, cls: string): string | null {
     if (afterHead.startsWith("投资者以外")) continue
     const compact = window.replace(/\s/g, "")
     // A/B table headers sit next to each other ("A类份额 B类份额") — skip that stub.
-    if (compact.length < 24) continue
+    if (compact.length < 24 && !/计提比例|不(?:收取|计提|提取)业绩报酬/.test(compact)) continue
     if (/业绩报酬|计提比例|作为业绩报酬|超额收益|收益率\s*R|H\s*[=＝]|计提基准/.test(window)) {
-      return window
+      const head = compact.slice(0, 80)
+      const hasCarry = /计提比例[^。]{0,24}\d|(?:所有|全部|全额)收益[^。]{0,16}\d+(?:\.\d+)?\s*%/.test(compact)
+      let score = 1
+      if (hasCarry) score += 6
+      else if (/计提比例[^。]{0,16}\d/.test(head)) score += 5
+      if (/不(?:收取|计提|提取)业绩报酬/.test(head) && !hasCarry && !/计提比例/.test(head)) score += 3
+      if (!best || score > best.score) best = { window, score }
     }
     if (!fallback) fallback = window
   }
-  return fallback
+  return best?.window ?? fallback
 }
 
 function carryRatesFromWindow(window: string): string[] {
@@ -636,7 +666,9 @@ function carryRatesFromWindow(window: string): string[] {
     /部分的\s*([\d.]+)\s*%\s*(?:作为)?业绩报酬/g,
     /超额收益的\s*([\d.]+)\s*%/g,
     /H\s*[=＝][^。;；]{0,60}[×x*]\s*([\d.]+)\s*%\s*[×x*]\s*C/g,
-    /(?:提取比例|计提比例)\s*[（(]?\s*X?\s*[)）]?\s*[为是：:]*\s*[【[]?\s*([\d.]+)\s*[】]]?\s*%/g,
+    /(?:提取比例|计提比例)\s*(?:[（(]\s*[A-Za-z]\s*[)）])?\s*[为是：:]*\s*(?:[【[]\s*)?([\d.]+)\s*(?:[】\]]\s*)?%/g,
+    /对(?:所有|全部|全额)收益按照?\s*[【\[［]?\s*([\d.]+)\s*[】\]］]?\s*%/g,
+    /(?:收取|计提|提取)(?:所有|全部|全额)收益的?\s*[【\[［]?\s*([\d.]+)\s*[】\]］]?\s*%/g,
   ]
   for (const re of patterns) {
     const global = new RegExp(re.source, "g")
@@ -658,7 +690,8 @@ function hurdleFromWindow(window: string): string | null {
     if (Number.isFinite(n) && n > 0) return pct(bench[1])
   }
   const m =
-    window.match(/超过\s*([\d.]+)\s*%\s*部分/)
+    window.match(/年化收益率[^。%]{0,40}(?:大于|高于|超过)\s*[【\[［]?\s*([\d.]+)\s*[】\]］]?\s*%/)
+    || window.match(/超过\s*([\d.]+)\s*%\s*部分/)
     || window.match(/收益率(?:大于|高于|超过)\s*([\d.]+)\s*%/)
     || window.match(/R\s*(?:>|大于)\s*([\d.]+)\s*%/)
     || window.match(/R\s*[-－]\s*[【\[]\s*([\d.]+)\s*%/)
@@ -749,6 +782,26 @@ function collectBracketCarryEquations(scope: string): string[] {
   return out
 }
 
+function allReturnRateFromWindow(window: string): string | null {
+  const match =
+    window.match(/对(?:所有|全部|全额)收益按照?\s*[【\[［]?\s*([\d.]+)\s*[】\]］]?\s*%/)
+    || window.match(/(?:收取|计提|提取)(?:所有|全部|全额)收益的?\s*[【\[［]?\s*([\d.]+)\s*[】\]］]?\s*%/)
+  return parseCarryPct(match?.[1])
+}
+
+function classIsWhollyExempt(text: string, cls: string): boolean {
+  return new RegExp(`${cls}类(?:份额)?不(?:收取|计提|提取)`).test(text)
+}
+
+/** Current text says a class is not charged, while the contract line gives that class a rate. */
+function classChargeContradicts(current: string, next: string): boolean {
+  for (const cls of ["A", "B", "C"]) {
+    if (!classIsWhollyExempt(current, cls) || classIsWhollyExempt(next, cls)) continue
+    if (new RegExp(`${cls}类[^；;]{0,80}?\\d+(?:\\.\\d+)?\\s*%`).test(next)) return true
+  }
+  return false
+}
+
 function extractShareClassPerfFees(text: string): ClassPerfFee[] {
   const s = flattenCjk(text)
   const out: ClassPerfFee[] = []
@@ -762,20 +815,61 @@ function extractShareClassPerfFees(text: string): ClassPerfFee[] {
   for (const cls of ["A", "B", "C"] as const) {
     const window = classSectionWindow(s, cls)
     if (!window) continue
+    const head = window.slice(0, 120)
     const rates = carryRatesFromWindow(window)
-    const conditionalExempt = /若.{0,24}不(?:收取|计提|提取)业绩报酬|R\s*[≤<=].{0,16}不(?:收取|计提|提取)/.test(window)
-    const hasExemptPhrase = /不收取业绩报酬|不计提业绩报酬|不提取业绩报酬/.test(window)
+    const conditionalExempt = /若.{0,24}不(?:收取|计提|提取)业绩报酬|R\s*[≤<=].{0,16}不(?:收取|计提|提取)/.test(head)
+    const wholeReturnRate = allReturnRateFromWindow(window)
+    const hasExemptPhrase =
+      /不收取业绩报酬|不计提业绩报酬|不提取业绩报酬/.test(head) && !/所有收益|全部收益|计提比例/.test(head)
     // Paying cell + exempt cell linearized into one window — leave it for the table parser.
-    if (rates.length && hasExemptPhrase && !conditionalExempt) continue
+    // A hurdle that charges all return above it is one rule, not two classes squeezed together.
+    if (rates.length && hasExemptPhrase && !conditionalExempt && !wholeReturnRate) continue
     const exempt = !rates.length && hasExemptPhrase
     if (!exempt && !rates.length) continue
+    const hurdlePct = exempt ? null : hurdleFromWindow(window)
+    const allReturn = Boolean(wholeReturnRate) && /不低于|不得低于/.test(window)
+    const ratePct = wholeReturnRate ?? rates[0] ?? null
+    const formula = exempt
+      ? null
+      : allReturn && hurdlePct && ratePct
+        ? `${cls}类年化收益率${hurdlePct}以下不计提，以上计提全部收益的${ratePct}且计提后不低于${hurdlePct}`
+        : hFormulaFromWindow(window)
     push({
       cls,
       exempt,
-      ratePct: exempt ? null : rates[0] ?? null,
-      hurdlePct: exempt ? null : hurdleFromWindow(window),
-      formula: exempt ? null : hFormulaFromWindow(window),
+      ratePct: exempt ? null : ratePct,
+      hurdlePct,
+      formula,
     })
+  }
+  const namedPayer = s.match(/仅针对\s*([ABC])\s*类(?:基金)?份额计提业绩报酬/)
+  const namedCls = namedPayer?.[1] === "A" || namedPayer?.[1] === "B" || namedPayer?.[1] === "C" ? namedPayer[1] : null
+  const namedScope = namedPayer?.index != null ? s.slice(namedPayer.index, namedPayer.index + 1800) : ""
+  const namedRate = allReturnRateFromWindow(namedScope)
+  const namedHurdle = namedScope.match(/年化收益率[^。%]{0,40}(?:大于|高于|超过)\s*[【\[［]?\s*([\d.]+)\s*[】\]］]?\s*%/)
+  const namedHurdlePct = namedHurdle ? pct(namedHurdle[1]) : null
+  const namedHurdleN = namedHurdlePct ? parseFloat(namedHurdlePct) : NaN
+  if (
+    namedCls
+    && namedRate
+    && namedHurdlePct
+    && Number.isFinite(namedHurdleN)
+    && namedHurdleN > 0
+    && namedHurdleN < 50
+    && /不低于|不得低于/.test(namedScope)
+  ) {
+    const existing = out.find((fee) => fee.cls === namedCls)
+    const line = `${namedCls}类年化收益率${namedHurdlePct}以下不计提，以上计提全部收益的${namedRate}且计提后不低于${namedHurdlePct}`
+    if (!existing || existing.exempt || !existing.ratePct) {
+      if (existing) {
+        existing.exempt = false
+        existing.ratePct = namedRate
+        existing.hurdlePct = namedHurdlePct
+        existing.formula = line
+      } else {
+        push({ cls: namedCls, exempt: false, ratePct: namedRate, hurdlePct: namedHurdlePct, formula: line })
+      }
+    }
   }
   for (const fee of extractDiffTablePerfFees(s)) push(fee)
   if (
@@ -790,6 +884,7 @@ function extractShareClassPerfFees(text: string): ClassPerfFee[] {
 
 function formatClassPerfPayLine(fee: ClassPerfFee): string {
   if (fee.exempt) return `${fee.cls}类不收取`
+  if (fee.formula && /全部收益|所有收益/.test(fee.formula)) return fee.formula
   const hurdleN = fee.hurdlePct ? parseFloat(fee.hurdlePct) : 0
   if (fee.ratePct && Number.isFinite(hurdleN) && hurdleN > 0) {
     return `${fee.cls}类计提基准年化${fee.hurdlePct}，计提比例${fee.ratePct}`
@@ -817,6 +912,8 @@ function pickEquation(scope: string, pattern: RegExp): string | null {
 }
 
 const PERF_EQUATION_PATTERNS = [
+  /Rzs\s*[=＝]\s*\[[^\]]{4,48}\][^。；;]{0,36}100\s*%/,
+  /R\s*[=＝]\s*\[[^\]]{4,48}\][^。；;]{0,36}100\s*%/,
   /PFij\s*[=＝]\s*Fij\s*[×x*]\s*[（(][^)）]{3,48}[)）]\s*[×x*]\s*[\d.]+\s*%/,
   /H\s*[=＝]\s*[（(]?\s*R\s*[-－]\s*[\d.]+%\s*[)）]?\s*[×x*]\s*[\d.]+%\s*[×x*]\s*C(?:\s*[×x*]\s*F)?/,
   /H\s*[=＝]\s*F\s*[×x*]\s*[（(]NAV1[^)）]{0,28}[)）]\s*[×x*]\s*[\d.]+\s*%/,
@@ -974,6 +1071,11 @@ export function extractFeePayFormulaFromText(text: string): string | null {
     if (!eqParts.some((item) => item.replace(/\s/g, "") === eq.replace(/\s/g, ""))) eqParts.push(eq)
   }
 
+  for (const eq of collectEquations(s)) {
+    if (!/P0x|Rzs\s*=/.test(eq)) continue
+    if (!eqParts.some((item) => item.replace(/\s/g, "") === eq.replace(/\s/g, ""))) eqParts.push(eq)
+  }
+
   if (!eqParts.length && !benchHead.length) {
     const y = s.match(/Y\s*[=＝]\s*F\s*[×x*]\s*\([^)]{3,40}\)\s*[×x*]\s*W/)
     if (y) {
@@ -997,7 +1099,7 @@ export function extractFeePayFormulaFromText(text: string): string | null {
 }
 
 function shareClassManageRates(text: string): string | null {
-  const s = flatten(text)
+  const s = flattenCjk(text)
   const parts: string[] = []
   for (const cls of ["A", "B", "C", "D"]) {
     if (new RegExp(`${cls}\\s*类份额不计提管理费`).test(s)) {
@@ -1492,13 +1594,17 @@ export function summarizeFeeManageDesc(
   const loose = source.match(/年(?:化)?管理费率[^。%]{0,48}?(\d+(?:\.\d+)?)\s*%/)
     || source.match(/(\d+(?:\.\d+)?)\s*%[^。]{0,20}年(?:化)?管理费率/)
   const looseOk = loose?.[1] && parseFloat(loose[1]) <= 5 ? `年管理费率${pct(loose[1])}` : null
+  if (!classRates && /本基金不收取管理费/.test(flattenCjk(text))) return "不收取"
   const rate = classRates || (found ? `年管理费率${pct(found.raw)}` : null) || looseOk || rateFromHint(rateHint)
   if (!rate) return null
-  const bits = [rate]
-  if (/每日计提/.test(source)) bits.push("每日计提")
+  const schedule: string[] = []
+  if (/每日计提/.test(source)) schedule.push("每日计提")
   const pay = payPhrase(source)
-  if (pay) bits.push(pay)
-  return `${bits.join("，")}。`.slice(0, FEE_DESC_MAX)
+  if (pay) schedule.push(pay)
+  if (classRates && schedule.length) {
+    return `${schedule.join("，")}；${classRates}。`.slice(0, FEE_DESC_MAX)
+  }
+  return `${[rate, ...schedule].join("，")}。`.slice(0, FEE_DESC_MAX)
 }
 
 export function extractFeeManageDescFromText(text: string): string | null {
@@ -1900,6 +2006,17 @@ function formatPurchaseTiers(tiers: PurchaseTier[]): string | null {
 
 export function extractFeePurchaseFromText(text: string): string | null {
   const s = flattenCjk(text)
+  const classRates: string[] = []
+  const classRe = /([ABC])\s*类(?:基金)?份额(?:的)?(?:申购|认购)\s*费\s*率[为是：:\s]*([\d.]+)\s*%/g
+  let classMatch: RegExpExecArray | null
+  while ((classMatch = classRe.exec(s)) !== null && classRates.length < 3) {
+    const line = `${classMatch[1]}类${pct(classMatch[2])}`
+    if (!classRates.includes(line)) classRates.push(line)
+  }
+  if (classRates.length >= 2) {
+    const waiver = /有权减免[^。]{0,12}申购费/.test(s) ? "（管理人可减免）" : ""
+    return `${classRates.join("；")}${waiver}。`
+  }
   const scopes = purchaseFeeWindows(s)
   const windows = scopes.length ? scopes : [s]
   let best: PurchaseTier[] = []
@@ -1964,19 +2081,35 @@ function formatClassHoldRedeem(items: Array<{ cls: "A" | "B" | "C"; line: string
   return `${items.map((item) => `${item.cls}类${item.line.replace(/。$/, "")}`).join("；")}。`
 }
 
+function withRedeemNotes(base: string, source: string): string {
+  if (!/持有|天/.test(base)) return base
+  const s = flattenCjk(source)
+  const idx = s.search(/赎回费率如下表|2、\s*赎回费|赎回费\s*率如下/)
+  const window = idx >= 0 ? s.slice(idx, idx + 420) : ""
+  if (!window) return base
+  const bits = [base.replace(/。$/, "")]
+  if (/基金终止或清算/.test(window) && !/终止|清算/.test(base)) bits.push("基金终止或清算0%")
+  let out = `${bits.join("；")}。`
+  const tails: string[] = []
+  if (/不得以任何形式减免|短期赎回费不得/.test(window) && !/不得减免/.test(out)) tails.push("短期赎回费不得减免")
+  if (/全额归入基金/.test(window) && !/归入/.test(out)) tails.push("全部归入基金资产")
+  if (tails.length) out = `${out.replace(/。$/, "")}。${tails.join("，")}。`
+  return out.length > 160 ? base : out
+}
+
 export function extractFeeRedeemFromText(text: string): string | null {
   const s = flattenCjk(text)
   const classSchedule = formatClassHoldRedeem(extractClassHoldRedeem(s))
-  if (classSchedule) return classSchedule
+  if (classSchedule) return withRedeemNotes(classSchedule, s)
   const schedule = extractRedeemSchedule(s)
-  if (schedule) return schedule
+  if (schedule) return withRedeemNotes(schedule, s)
   const band = s.match(
     /持有(?:时间|期限|期)?\s*(?:低于|小于|不足|少于|不满)\s*(\d+)\s*个?(?:自然日|天)[^。]{0,48}赎回\s*费\s*率[为是]?\s*([\d.]+)\s*%[^。]{0,160}赎回\s*费\s*率[为是]?\s*([\d.]+)\s*%/,
   ) || s.match(
     /持有(?:时间|期限|期)?\s*(?:低于|小于|不足|少于|不满)\s*(\d+)\s*个?(?:自然日|天)[^。]{0,48}([\d.]+)\s*%[^。]{0,80}(?:大于|满|不少于|及以上)\s*\1[^。]{0,40}([\d.]+)\s*%/,
   )
   if (band) {
-    return `持有不足${band[1]}天赎回费${pct(band[2])}，满${band[1]}天${pct(band[3])}。`
+    return withRedeemNotes(`持有不足${band[1]}天赎回费${pct(band[2])}，满${band[1]}天${pct(band[3])}。`, s)
   }
   const classes: string[] = []
   const classRe = /([ABC])类份额[^。]{0,80}赎回\s*费\s*率[^。]{0,40}?([\d.]+)\s*%/g
@@ -2044,6 +2177,15 @@ function preferFeeRedeem(
   if (isWeakShortFee(current)) return compact
   if (!compact) return current
   if (shouldUpgradeFeeRedeem(current, compact)) return compact
+  const holdSchedule = (value: string) => /持有/.test(value) && /%/.test(value)
+  if (
+    holdSchedule(current ?? "") &&
+    holdSchedule(compact) &&
+    /终止|清算|不得减免|归入基金/.test(compact) &&
+    !/不得减免|归入基金/.test(current ?? "")
+  ) {
+    return compact
+  }
   if ((current ?? "").length > compact.length + 20) return compact
   return current
 }
@@ -2121,7 +2263,7 @@ export function extractClosedPeriodFromText(text: string): string | null {
 }
 
 export function extractAddAmountFromText(text: string): string | null {
-  const s = flatten(text)
+  const s = flattenCjk(text)
   const first =
     s.match(/首次净(?:申购|认购)(?:该类份额的)?金额(?:应)?不低于\s*([\d.]+)\s*万元/)
     || s.match(/首次(?:净)?申购该类份额的金额不低于\s*([\d.]+)\s*万元/)
@@ -2142,8 +2284,10 @@ export function extractAddAmountFromText(text: string): string | null {
 }
 
 export function extractTemporaryOpenFromText(text: string): string | null {
-  if (/不(?:设|设置|设定)\s*临时开放|无临时开放|不设临时开放日/.test(text)) return "否"
-  if (/可(?:以)?临时开放|设置临时开放日|增设临时开放日/.test(text)) return "可临开"
+  const compact = text.replace(/\s+/g, "")
+  if (/不(?:设|设置|设定)临时开放|无临时开放|不设临时开放日/.test(compact)) return "否"
+  if (/临时开放日仅接受赎回|临时开放[^。]{0,16}不接受申购/.test(compact)) return "可临开回"
+  if (/可(?:以)?临时开放|设置临时开放日|增设临时开放日/.test(compact)) return "可临开"
   return null
 }
 
@@ -2212,6 +2356,7 @@ function preferFeePay(
   next: string | null,
 ): string | null | undefined {
   const compact = next && !isWeakFeePay(next) ? next : null
+  if (compact && classChargeContradicts(current ?? "", compact)) return compact
   if (compact && hasNumericCarryRate(compact) && !hasNumericCarryRate(current ?? "")) return compact
   if (compact && carryScheduleIsRicher(current ?? "", compact)) return compact
   if (isWeakFeePay(current)) return compact
@@ -2224,6 +2369,7 @@ function preferCarryComplete(
   isWeak: (v: string | null | undefined) => boolean,
 ): string | null | undefined {
   const compact = next && !isWeak(next) ? next : null
+  if (compact && classChargeContradicts(current ?? "", compact)) return compact
   if (compact && hasNumericCarryRate(compact) && !hasNumericCarryRate(current ?? "")) return compact
   if (compact && carryScheduleIsRicher(current ?? "", compact)) return compact
   return preferClassLabeled(current, next, isWeak)
@@ -2237,7 +2383,15 @@ export function fillMissingElementsFromKeywords<T extends KeywordFillable>(
   const out = { ...extracted }
 
   out.risk_level = preferCompact(out.risk_level, extractRiskLevelFromText(source), isWeakRiskLevel)
-  out.lock_period_desc = preferCompact(out.lock_period_desc, extractLockPeriodFromText(source), isWeakLockPeriod)
+  const nextLock = extractLockPeriodFromText(source)
+  out.lock_period_desc = preferCompact(out.lock_period_desc, nextLock, isWeakLockPeriod)
+  if (
+    nextLock &&
+    (/除.+外，不设置份额锁定期/.test(nextLock) || /跟投份额锁定期/.test(nextLock)) &&
+    /^\d+\s*个?月$/.test(String(out.lock_period_desc ?? "").trim())
+  ) {
+    out.lock_period_desc = nextLock
+  }
   if (isWeakLockPeriod(out.lock_period_desc)) out.lock_period_desc = "不设置"
   out.fee_pay_formula = preferCarryComplete(out.fee_pay_formula, extractFeePayFormulaFromText(source), isWeakFormula)
   out.fee_manage = preferFeeManage(
@@ -2259,21 +2413,33 @@ export function fillMissingElementsFromKeywords<T extends KeywordFillable>(
     if (new Set(classNums).size > 1) out.fee_manage_rate = null
   }
   out.fee_pay = preferFeePay(out.fee_pay, summarizeFeePayDesc(source))
-  out.add_amount = preferCompact(out.add_amount, extractAddAmountFromText(source), isWeakAddAmount)
+  const nextAdd = extractAddAmountFromText(source)
+  out.add_amount = preferCompact(out.add_amount, nextAdd, isWeakAddAmount)
+  if (nextAdd && /首次/.test(nextAdd) && !/首次/.test(String(out.add_amount ?? ""))) {
+    out.add_amount = nextAdd
+  }
   out.fee_redeem = preferFeeRedeem(out.fee_redeem, extractFeeRedeemFromText(source))
   out.fee_purchase = preferFeePurchase(out.fee_purchase, extractFeePurchaseFromText(source))
   out.closed_period = preferCompact(out.closed_period, extractClosedPeriodFromText(source), isWeakShortFee)
   if (isWeakShortFee(out.closed_period)) out.closed_period = "不设置"
   out.fee_trust = preferCompact(out.fee_trust, extractFeeTrustFromText(source), isWeakShortFee)
   out.fee_admin_service = preferCompact(out.fee_admin_service, extractFeeAdminFromText(source), isWeakShortFee)
-  out.open_day = preferCompact(out.open_day, extractOpenDayFromText(source), isWeakOpenDay)
+  const nextOpen = extractOpenDayFromText(source)
+  out.open_day = preferCompact(out.open_day, nextOpen, isWeakOpenDay)
+  if (nextOpen && /顺延/.test(nextOpen) && !/顺延/.test(String(out.open_day ?? ""))) {
+    out.open_day = nextOpen
+  }
   if (out.open_day) {
     const compactDay = summarizeConcreteOpenDay(out.open_day)
     if (compactDay) out.open_day = compactDay
   }
-  if (isWeakTemporaryOpen(out.is_temporary_open)) {
-    const value = extractTemporaryOpenFromText(source)
-    if (value) out.is_temporary_open = value
+  const temporaryOpen = extractTemporaryOpenFromText(source)
+  if (
+    temporaryOpen &&
+    (isWeakTemporaryOpen(out.is_temporary_open) ||
+      (temporaryOpen === "可临开回" && out.is_temporary_open === "可临开"))
+  ) {
+    out.is_temporary_open = temporaryOpen
   }
   return out
 }
