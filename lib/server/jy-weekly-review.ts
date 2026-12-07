@@ -8,7 +8,7 @@ import { mkdir, readFile, writeFile } from "fs/promises"
 import path from "path"
 import { fmtIso, n, query, queryUnbounded } from "@/lib/db"
 import { computeFundNavMetrics, isPlausibleRiskRatio } from "@/lib/fund-nav-metrics"
-import { isPlausibleEmailUnitNav, recoverPlausibleEmailUnitNav } from "@/lib/server/email-nav-query"
+import { recoverPlausibleEmailUnitNav } from "@/lib/server/email-nav-query"
 import { parseStrategyLevel3 } from "@/lib/ma/strategy-level3"
 import {
   normalizeWeeklyReviewPools,
@@ -42,7 +42,9 @@ import {
   calcReturn,
   capPeriodReturnByDrawdown,
   computeOneYearRiskMetrics,
+  alignCashDividendReturnNav,
   enrichReturnNavSeries,
+  pickPerShareReturnNav,
   expandBeiansWithShareClassFamily,
   NAV_HISTORY_LOOKBACK_DAYS,
   type NavPoint,
@@ -931,17 +933,18 @@ function weeklyReturnPoint(
   unitRaw: number | null,
   cumulativeRaw: number | null,
   adjustedRaw: number | null,
-): NavPoint | null {
+): (NavPoint & { cum_nav: number | null }) | null {
   const unit = recoverPlausibleEmailUnitNav(unitRaw, cumulativeRaw ?? adjustedRaw)
   if (unit == null) return null
-  let returnNav = unit
-  for (const candidate of [adjustedRaw, cumulativeRaw]) {
-    if (candidate == null || !isPlausibleEmailUnitNav(candidate)) continue
-    const ratio = candidate / unit
-    if (ratio < 0.85 || ratio > 2.5) continue
-    if (candidate >= returnNav) returnNav = candidate
+  // cumulativeRaw is 复权 on the detail cache and 累计 on email rows.
+  // adjustedRaw is 累计 on the cache (cum_nav_withdrawal) and on email.
+  const returnNav = pickPerShareReturnNav(unit, [cumulativeRaw, adjustedRaw])
+  return {
+    nav: unit,
+    nav_date: date.slice(0, 10),
+    return_nav: returnNav,
+    cum_nav: adjustedRaw != null && Number.isFinite(adjustedRaw) ? adjustedRaw : null,
   }
-  return { nav: unit, nav_date: date.slice(0, 10), return_nav: returnNav }
 }
 
 /** Cache that stops or jumps while email still has a dense recent series (贞元虎踞一号) should not win. */
@@ -1116,7 +1119,8 @@ export async function loadWeeklyReviewNavHistories(
     ]
     const cached = cacheByBeian.get(trimmed.toUpperCase())
     const emailSeries = seriesOf([...new Set(keys.map((k) => k.trim()).filter(Boolean))])
-    out.set(fund.beian_hao, preferWeeklyNavSeries(cached, emailSeries, asOf))
+    const chosen = preferWeeklyNavSeries(cached, emailSeries, asOf)
+    out.set(fund.beian_hao, alignCashDividendReturnNav(chosen, emailSeries))
   }
   return out
 }
@@ -1508,7 +1512,7 @@ export function buildWeeklyReviewMethodologyRows(weekStart: string, weekEnd: str
     {
       kind: "pair",
       label: "净值取值",
-      text: "收益用复权净值：累计净值或复权净值相对单位净值处于 0.85–2.5 倍、且不低于单位净值时采用该值，否则用单位净值。之后若出现只有单位净值的点，会沿用最近一次有效的复权比例。只保留 A 股交易日。净值来自邮件净值、历史净值表和产品详情缓存，近期更完整、没有超过 14 天断档的序列优先。回看约 400 个自然日。",
+      text: "收益用复权净值。复权净值在单位净值的 0.85 倍到 40 倍之间时用复权净值；不在这个范围或没有复权净值时，用累计净值。现金分红之后累计净值可以高于复权净值，这时仍用复权净值。累计净值减单位净值的差额保持不变时，复权净值按单位净值的涨跌计算；邮件里的单位净值与详情缓存不一致时，用邮件上的单位净值。只有单位净值的点沿用最近一次有效的复权比例。只保留 A 股交易日。净值来自邮件净值、历史净值表和产品详情缓存，近期更完整、没有超过 14 天断档的序列优先。回看约 400 个自然日。",
     },
     {
       kind: "pair",

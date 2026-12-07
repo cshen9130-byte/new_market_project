@@ -102,32 +102,134 @@ export function calcDailyReturnPctFromHistory(
   return fallbackReturnPct ?? null
 }
 
-const MIN_RETURN_NAV_RATIO = 0.85
-const MAX_RETURN_NAV_RATIO = 2.5
+export const MIN_RETURN_NAV_RATIO = 0.85
+/**
+ * 复权/单位 after dividends. 2.5 dropped 特夫郁金香全量化 (SQX078): the 2026-01-09
+ * dividend lifted 复权/单位 from 2.29 to 2.56, the weekly file switched to 累计,
+ * and 今年以来 became about −14% instead of the product page's +6.16%.
+ * Asset-size columns are still rejected by isPlausibleEmailUnitNav (nav > 50).
+ */
+export const MAX_RETURN_NAV_RATIO = 40
+/** A one-step jump past this is a bad 复权, not a dividend. Do not forward-fill it. */
+const MAX_RETURN_NAV_STEP = 1.35
+
+/**
+ * First plausible per-share candidate, else unit.
+ * Callers pass 复权 before 累计. After a cash dividend 累计 can sit above 复权
+ * (添禄投资添增一号C类 AWM31C: 复权 1.3438, 累计 1.4857). The product page uses
+ * 复权. Taking the larger value used 累计, and 近一周超额 missed the week.
+ */
+export function pickPerShareReturnNav(
+  unit: number,
+  candidates: Array<number | null | undefined>,
+): number {
+  if (!(unit > 0)) return unit
+  for (const candidate of candidates) {
+    if (candidate == null || !Number.isFinite(candidate)) continue
+    if (!isPlausibleEmailUnitNav(candidate)) continue
+    const ratio = candidate / unit
+    if (ratio < MIN_RETURN_NAV_RATIO || ratio > MAX_RETURN_NAV_RATIO) continue
+    return candidate
+  }
+  return unit
+}
+
+const DIVIDEND_GAP_MIN = 0.03
+const DIVIDEND_GAP_STABLE = 0.003
+const UNIT_STEP_TOLERANCE = 0.005
+
+/**
+ * Cash-dividend funds keep 累计 − 单位 constant between dividends, and 复权
+ * follows 单位. A detail-cache repair that averages a real down week
+ * (AWM31C 2026-11-20 unit 0.6282 → 0.70375, 复权 left unchanged) makes the
+ * weekly 近一周超额 the wrong sign. Email unit replaces that averaged point,
+ * then 复权 is rechained at the unit return while the gap stays put.
+ */
+export function alignCashDividendReturnNav(
+  points: Array<NavPoint & { cum_nav?: number | null }>,
+  emailPoints: Array<NavPoint & { cum_nav?: number | null }> = [],
+): NavPoint[] {
+  const emailByDate = new Map<string, NavPoint & { cum_nav?: number | null }>()
+  for (const row of emailPoints) {
+    if (row.nav > 0) emailByDate.set(row.nav_date.slice(0, 10), row)
+  }
+  const aligned = [...points]
+    .map((row) => ({ ...row, nav_date: row.nav_date.slice(0, 10) }))
+    .sort((a, b) => a.nav_date.localeCompare(b.nav_date))
+    .map((row) => {
+      const email = emailByDate.get(row.nav_date)
+      if (!email || !(email.nav > 0) || !(row.nav > 0)) return row
+      if (Math.abs(email.nav / row.nav - 1) <= UNIT_STEP_TOLERANCE) return row
+      return {
+        ...row,
+        nav: email.nav,
+        cum_nav: email.cum_nav ?? row.cum_nav,
+      }
+    })
+
+  for (let i = 1; i < aligned.length; i++) {
+    const prev = aligned[i - 1]
+    const cur = aligned[i]
+    const prevCum = prev.cum_nav
+    const curCum = cur.cum_nav
+    if (prevCum == null || curCum == null) continue
+    if (!(prev.nav > 0) || !(cur.nav > 0)) continue
+    const prevGap = prevCum - prev.nav
+    const curGap = curCum - cur.nav
+    if (!(prevGap > DIVIDEND_GAP_MIN)) continue
+    if (Math.abs(curGap - prevGap) > DIVIDEND_GAP_STABLE) continue
+    const prevAdj = prev.return_nav
+    if (prevAdj == null || !(prevAdj > 0)) continue
+    const unitRatio = cur.nav / prev.nav
+    if (unitRatio <= 0.5 || unitRatio >= 1.5) continue
+    const expected = prevAdj * unitRatio
+    const actual = cur.return_nav
+    if (
+      actual != null
+      && actual > 0
+      && Math.abs(actual / prevAdj / unitRatio - 1) <= UNIT_STEP_TOLERANCE
+    ) {
+      continue
+    }
+    cur.return_nav = +expected.toFixed(6)
+  }
+
+  return aligned.map((row) => ({
+    nav: row.nav,
+    nav_date: row.nav_date,
+    return_nav: row.return_nav ?? row.nav,
+  }))
+}
 
 /**
  * Forward-fill 复权 from legacy rows onto email-only points that carry unit NAV only.
  * Keeps ret_1w/1m/3m on the same scale as max-drawdown / Sharpe (SLA063 / ASX73A pattern).
+ * A 复权 premium above 2.5× unit is kept when the 复权 path itself stays continuous.
  */
 export function enrichReturnNavSeries(points: NavPoint[]): NavPoint[] {
   const sorted = [...points].sort((a, b) => a.nav_date.localeCompare(b.nav_date))
   let lastRatio: number | null = null
+  let lastReturnNav: number | null = null
   return sorted.map((row) => {
     const unit = row.nav
     const existing = row.return_nav
     if (existing != null && Number.isFinite(existing) && unit > 0) {
       const ratio = existing / unit
-      if (
-        ratio >= MIN_RETURN_NAV_RATIO
-        && ratio <= MAX_RETURN_NAV_RATIO
-        && Math.abs(ratio - 1) > 0.02
-      ) {
+      const premium = Math.abs(ratio - 1) > 0.02
+      const inLegacyBand = ratio >= MIN_RETURN_NAV_RATIO && ratio <= 2.5 && premium
+      const stepOk = lastReturnNav == null
+        || (existing / lastReturnNav <= MAX_RETURN_NAV_STEP && existing / lastReturnNav >= 1 / MAX_RETURN_NAV_STEP)
+      const inDividendBand = ratio > 2.5 && ratio <= MAX_RETURN_NAV_RATIO && premium && stepOk
+      if (inLegacyBand || inDividendBand) {
         lastRatio = ratio
+        lastReturnNav = existing
         return { ...row, return_nav: existing }
       }
     }
     if (lastRatio != null && unit > 0) {
-      return { ...row, return_nav: +(unit * lastRatio).toFixed(6) }
+      const filled = +(unit * lastRatio).toFixed(6)
+      lastReturnNav = filled
+      return { ...row, return_nav: filled }
     }
     return row
   })

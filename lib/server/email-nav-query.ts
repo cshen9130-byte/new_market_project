@@ -2150,7 +2150,20 @@ function rechainDerivedFromPrev(
     const emailGapCum = unit + (prevCumW - prevUnit)
     if (Math.abs(currCum - emailGapCum) < 0.003) {
       const adjFromUnit = prevAdj * unitRatio
-      if (isReasonableNav(adjFromUnit) && adjFromUnit >= currCum - 0.001) {
+      // A real reinvestment premium (复权 at or above 累计) follows the unit
+      // return, even when a down week then puts 复权 under 累计. A large
+      // cash-dividend gap makes 累计 an arithmetic sum (AWM31C 2026-07-17
+      // −15.8%, 2026-10-30 −9.0%). Cum-ratio 复权 hides that loss. Once that
+      // has happened, later weeks with the same gap keep the unit return.
+      // A legacy row already slightly under 累计 (SBAH99, about 0.5%) keeps
+      // the cum-ratio so the adj/cum scale does not change.
+      const prevAboveCum = prevAdj + 0.001 >= prevCumW
+      const prevAlreadyBelow = prevAdj < prevCumW * 0.99
+      if (
+        isReasonableNav(adjFromUnit)
+        && adjFromUnit + 0.001 >= unit
+        && (adjFromUnit + 0.001 >= currCum || prevAboveCum || prevAlreadyBelow)
+      ) {
         return { cum: String(+currCum.toFixed(6)), adj: String(+adjFromUnit.toFixed(6)) }
       }
     }
@@ -2575,17 +2588,40 @@ function sanitizeVShapeNavOutliers(rows: LegacyNavRow[]): LegacyNavRow[] {
       && Math.abs(currValue / prevValue - 1) >= OUTLIER_THRESHOLD
       && Math.abs(currValue / nextValue - 1) >= OUTLIER_THRESHOLD
       && Math.abs(nextValue / prevValue - 1) <= NEIGHBOR_TOLERANCE
+    // 累计 − 单位 held still across the dip. Both columns moved by the same
+    // cash amount, so this is the vendor print. A large dividend gap makes the
+    // 累计 percentage smaller than the 单位 percentage, and the 7% test then
+    // misses a real week (AWM31C 2026-11-20: 单位 −13.2%, 累计 −6.3%, gap
+    // stayed 0.8018). Averaging the neighbors invented a unit NAV.
+    const gapOf = (unitValue: number | null, cumValue: number | null) =>
+      unitValue != null && cumValue != null ? cumValue - unitValue : null
+    const prevGap = gapOf(prevUnit, prevCum)
+    const currGap = gapOf(currUnit, currCum)
+    const nextGap = gapOf(nextUnit, nextCum)
+    const gapConfirmsMove =
+      prevGap != null && currGap != null && nextGap != null
+      && prevGap > 0.03
+      && Math.abs(currGap - prevGap) <= 0.003
+      && Math.abs(nextGap - prevGap) <= 0.003
     if (
       isUnitVShape
       && (
         columnConfirmsMove(prevCum, currCum, nextCum)
         || columnConfirmsMove(prevAdj, currAdj, nextAdj)
+        || gapConfirmsMove
       )
     ) {
       continue
     }
 
     if (isUnitVShape) {
+      // 托管净值表 often prints 累计 = 单位. Merge drops that 累计 as "not
+      // distinct", so the row arrives here with only 单位. Neighbors a few
+      // percent apart then make a real week look like a V, and the average
+      // replaces the print (SH1956 量锐7号 2026-11-20: 4.9896 between 5.6296
+      // and 5.4069 became 5.51825). A filled 累计 that did not move is still
+      // repaired below. A filled 累计 that moved with 单位 was kept above.
+      if (currCum == null && currAdj == null) continue
       const fixedUnit = unitBridge <= 0.02
         ? prevUnit
         : +((prevUnit + nextUnit) / 2).toFixed(6)

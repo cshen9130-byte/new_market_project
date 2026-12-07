@@ -520,12 +520,27 @@ function extendSeriesWithPoints(
     }
     extensionByDate.set(date, point)
   }
+  const tipUnit = navSeries.length > 0 ? parseFloat(String(navSeries[navSeries.length - 1]?.nav ?? "")) : NaN
+  const gapDays =
+    latestSeriesDate && targetDate
+      ? (Date.parse(targetDate) - Date.parse(latestSeriesDate)) / 86_400_000
+      : 0
+  // A list-cache unit with no 累计, months after the series tip, is another
+  // share class (SAWM31 May 1.2726 vs the C-class 0.6839 on 2026-11-27).
+  // Stitching it invents a cumulative NAV. A normal one-week tip still extends.
+  const staleForeignTip =
+    gapDays > 45
+    && Number.isFinite(tipUnit)
+    && tipUnit > 0
+    && resolvedNav != null
+    && Math.abs(resolvedNav / tipUnit - 1) > 0.05
   if (
     resolvedNav != null
     && targetDate
     && isChinaTradingDay(targetDate)
     && (!latestSeriesDate || targetDate > latestSeriesDate)
     && !extensionByDate.has(targetDate)
+    && !staleForeignTip
     && !isSparseGapUnitOnlyCrash(navSeries, resolvedNav, null)
   ) {
     extensionByDate.set(targetDate, {

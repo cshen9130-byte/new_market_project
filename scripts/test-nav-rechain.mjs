@@ -1,6 +1,8 @@
 import { appendEmailAfterSeriesTip, mergeLegacyWithTeamNav, mergeManagedTeamPointsWithLegacy, mergeNavSeriesWithEmail, preferCustodianEmailOverUnitOnlyManual, dropManualSeriesDisjointFromCustodian, isFofUnderlyingValuationEmailRow, selectEmailNavSeriesRows, dedupeLegacyNavRowsByDate, emailRowMatchesFund, collectFundNameAliases, isPostInvestmentVirtualNavEmail, preferEmailNavRow, sanitizeMisassignedUnitNavRows, shouldPreferValuationHistoryOverEmailNav, isValuationFallbackNavPoint } from "../lib/server/email-nav-query.ts"
 import {
+  alignCashDividendReturnNav,
   enrichReturnNavSeries,
+  pickPerShareReturnNav,
   calcDailyReturnPctFromHistory,
   calcPeriodReturnsFromHistory,
   extendNavHistoryWithUnitTip,
@@ -13,6 +15,7 @@ import {
   backfillParentEmailFromShareClassSiblings,
 } from "../lib/server/list-cache-nav-batch.ts"
 import { valuationScaleMismatchesSeries } from "../lib/server/valuation-nav-scale.ts"
+import { ytdReturnFromValues } from "../lib/ma/weekly-review-ytd.ts"
 import { fillMissingNavFromShareClassDonor, mayUseShareClassNavDonor } from "../lib/server/share-class-nav-fill.ts"
 import { amacFundNoCandidates } from "../lib/server/amac-fund-metadata.ts"
 import { lookupFundNavCorrectionRule, applyFundNavCorrectionToLegacyRows } from "../lib/server/fund-nav-correction-rules.ts"
@@ -298,6 +301,73 @@ for (const d of ["2026-01-09", "2026-01-12", "2026-01-15"]) {
   assert(`jan unit matches cum ${d}`, Math.abs(u - parseFloat(r.cum_nav_withdrawal)) < 0.001)
 }
 assert("no million-scale unit left", janOut.every((r) => parseFloat(r.nav) < 100))
+
+// AWM31C 添禄投资添增一号C类: cash-dividend gap stays 0.8018, so 复权 must
+// follow 单位. Cum-ratio 复权 hid the July and October drops, and the
+// 2026-11-20 print (单位 0.6282, 累计 1.4300) was averaged away as a V.
+const awm31cLegacy = [
+  { price_date: "2026-06-26", nav: "1.3575", cumulative_nav: "1.921829", cum_nav_withdrawal: "1.7730", price_change: "" },
+]
+const awm31cEmail = [
+  ["2026-07-03", "0.9952", "1.7970"],
+  ["2026-07-10", "0.9363", "1.7381"],
+  ["2026-07-17", "0.7880", "1.5898"],
+  ["2026-07-24", "0.7528", "1.5546"],
+  ["2026-10-23", "0.7658", "1.5676"],
+  ["2026-10-30", "0.6970", "1.4988"],
+  ["2026-11-06", "0.7330", "1.5348"],
+  ["2026-11-13", "0.7236", "1.5254"],
+  ["2026-11-20", "0.6282", "1.4300"],
+  ["2026-11-27", "0.6839", "1.4857"],
+].map(([price_date, nav, cumulative_nav]) => ({
+  price_date,
+  nav,
+  cumulative_nav,
+  adjusted_nav: cumulative_nav,
+  source: "attachment_nav_table",
+}))
+const awm31cOut = mergeNavSeriesWithEmail(awm31cLegacy, awm31cEmail)
+const awm31cAt = (d) => awm31cOut.find((r) => r.price_date === d)
+const awm0717 = awm31cAt("2026-07-17")
+const awm1030 = awm31cAt("2026-10-30")
+const awm1120 = awm31cAt("2026-11-20")
+const awm1127 = awm31cAt("2026-11-27")
+assert("AWM31C 07-17 keeps the custodian unit", Math.abs(parseFloat(awm0717.nav) - 0.788) < 0.0001)
+assert(
+  "AWM31C 07-17 adj follows unit not cum",
+  Math.abs(parseFloat(awm0717.cumulative_nav) - 1.840053 * (0.788 / 0.9363)) < 0.002,
+)
+assert("AWM31C 10-30 keeps the custodian unit", Math.abs(parseFloat(awm1030.nav) - 0.697) < 0.0001)
+assert(
+  "AWM31C 10-30 adj follows unit not cum",
+  Math.abs(parseFloat(awm1030.cumulative_nav) / parseFloat(awm31cAt("2026-10-23").cumulative_nav) - 0.697 / 0.7658) < 0.002,
+)
+assert("AWM31C 11-20 keeps custodian unit 0.6282", Math.abs(parseFloat(awm1120.nav) - 0.6282) < 0.0001)
+assert("AWM31C 11-20 keeps custodian cum 1.4300", Math.abs(parseFloat(awm1120.cum_nav_withdrawal) - 1.43) < 0.0001)
+assert(
+  "AWM31C 11-27 adj follows the real 11-20 unit",
+  Math.abs(parseFloat(awm1127.cumulative_nav) / parseFloat(awm1120.cumulative_nav) - 0.6839 / 0.6282) < 0.002,
+)
+
+// SH1956 量锐7号: 国信托管 prints 单位 = 累计 = 复权. Merge stores that as
+// unit-only, and the V cleaner must not average the real 2026-11-20 drop
+// (4.9896 between 5.6296 and 5.4069) into 5.51825.
+const sh1956Email = [
+  ["2026-11-13", "5.6296"],
+  ["2026-11-20", "4.9896"],
+  ["2026-11-27", "5.4069"],
+].map(([price_date, nav]) => ({
+  price_date,
+  nav,
+  cumulative_nav: nav,
+  adjusted_nav: nav,
+  source: "attachment_nav_table",
+  subject: "SH1956量锐7号私募证券投资基金净值【国信托管】",
+}))
+const sh1956Out = mergeNavSeriesWithEmail([], sh1956Email)
+const sh1120 = sh1956Out.find((r) => r.price_date === "2026-11-20")
+assert("SH1956 11-20 keeps custodian unit 4.9896", Math.abs(parseFloat(sh1120.nav) - 4.9896) < 0.0001)
+assert("SH1956 11-20 cum stays on the custodian print", Math.abs(parseFloat(sh1120.cum_nav_withdrawal) - 4.9896) < 0.0001)
 
 // SLA033-style V-shape: single-day unit/cum/adj dip on 2022-10-11 while neighbors agree
 const sla033Legacy = [
@@ -1174,6 +1244,81 @@ assert("ASX73A 1m return sane after enrich", asx73Ret1m != null && Math.abs(asx7
 assert(
   "ASX73A cap rejects unit-vs-adj phantom loss",
   capPeriodReturnByDrawdown(-0.3889, asx73History, "2026-07-02", 30) == null,
+)
+
+// SQX078 特夫郁金香全量化: 2026-01-09 dividend lifts 复权/单位 from 2.29 to 2.56.
+// The old 2.5 cap dropped 复权 and spliced 累计, so 今年以来 was about -14% instead of +6.16%.
+const sqx078EndReturn = pickPerShareReturnNav(1.0815, [2.773572, 2.2452])
+assert("SQX078 weekly return nav keeps 复权 above 2.5x unit", Math.abs(sqx078EndReturn - 2.773572) < 1e-6)
+const sqx078BaseReturn = pickPerShareReturnNav(1.1414, [2.612655, 2.1811])
+assert("SQX078 year-end return nav is 复权", Math.abs(sqx078BaseReturn - 2.612655) < 1e-6)
+const awm31cPick = pickPerShareReturnNav(0.6839, [1.3438, 1.4857])
+assert("AWM31C weekly return nav keeps 复权 below 累计", Math.abs(awm31cPick - 1.3438) < 1e-6)
+const sqx078Enriched = enrichReturnNavSeries([
+  { nav_date: "2025-12-31", nav: 1.1414, return_nav: 2.612655 },
+  { nav_date: "2026-01-09", nav: 1.0300, return_nav: 2.641496 },
+  { nav_date: "2026-12-04", nav: 1.0815, return_nav: 2.773572 },
+])
+const sqx078Tip = sqx078Enriched.at(-1)
+assert(
+  "SQX078 enrich keeps post-dividend 复权",
+  sqx078Tip != null && Math.abs(sqx078Tip.return_nav - 2.773572) < 1e-6,
+)
+const sqx078Ytd = ytdReturnFromValues(
+  sqx078Enriched.map((point) => ({ nav_date: point.nav_date, value: point.return_nav })),
+  "2026-12-04",
+)
+assert(
+  "SQX078 今年以来 matches product page 6.16%",
+  sqx078Ytd != null && Math.abs(sqx078Ytd - (2.773572 / 2.612655 - 1)) < 1e-9,
+)
+const sqx078Spike = enrichReturnNavSeries([
+  { nav_date: "2026-01-05", nav: 1, return_nav: 1.2 },
+  { nav_date: "2026-01-06", nav: 1, return_nav: 12 },
+  { nav_date: "2026-01-07", nav: 1.01 },
+])
+assert(
+  "wild return nav above 2.5x is not the forward-fill ratio",
+  sqx078Spike[2] != null && Math.abs(sqx078Spike[2].return_nav - 1.01 * 1.2) < 1e-6,
+)
+
+// AWM31C detail cache averaged 2026-11-20 (0.70375) and froze 复权, so the
+// weekly 1000指增 sheet printed 近一周超额 about −6.82%. The product page
+// keeps unit 0.6282 and 复权 follows 单位 (+8.87% that week).
+const awmCache = [
+  { nav_date: "2026-10-23", nav: 0.7658, cum_nav: 1.5676, return_nav: 1.635393 },
+  { nav_date: "2026-10-30", nav: 0.697, cum_nav: 1.4988, return_nav: 1.563618 },
+  { nav_date: "2026-11-13", nav: 0.7236, cum_nav: 1.5254, return_nav: 1.623291 },
+  { nav_date: "2026-11-20", nav: 0.70375, cum_nav: 1.5254, return_nav: 1.623291 },
+  { nav_date: "2026-11-27", nav: 0.6839, cum_nav: 1.4857, return_nav: 1.602167 },
+]
+const awmEmail = [
+  { nav_date: "2026-11-13", nav: 0.7236, cum_nav: 1.5254, return_nav: 1.5254 },
+  { nav_date: "2026-11-20", nav: 0.6282, cum_nav: 1.43, return_nav: 1.43 },
+  { nav_date: "2026-11-27", nav: 0.6839, cum_nav: 1.4857, return_nav: 1.4857 },
+]
+const awmAligned = alignCashDividendReturnNav(awmCache, awmEmail)
+const awm1120Ret = awmAligned.find((p) => p.nav_date === "2026-11-20")
+const awm1127Ret = awmAligned.find((p) => p.nav_date === "2026-11-27")
+assert("AWM31C weekly series restores 11-20 unit", awm1120Ret != null && Math.abs(awm1120Ret.nav - 0.6282) < 1e-6)
+assert(
+  "AWM31C weekly 复权 follows the real 11-20 unit",
+  awm1120Ret != null && awm1127Ret != null
+    && Math.abs(awm1127Ret.return_nav / awm1120Ret.return_nav - 0.6839 / 0.6282) < 1e-6,
+)
+const awmFundRet = awm1127Ret.return_nav / awm1120Ret.return_nav - 1
+const awmBenchRet = 5982.91 / 5648.63 - 1
+const awmExcess = (1 + awmFundRet) / (1 + awmBenchRet) - 1
+assert("AWM31C 近一周超额 is about +2.78%, not −6.82%", Math.abs(awmExcess - 0.02784) < 0.0005)
+const sqxDividend = alignCashDividendReturnNav([
+  { nav_date: "2025-12-31", nav: 1.1414, cum_nav: 2.1811, return_nav: 2.612655 },
+  { nav_date: "2026-01-09", nav: 1.03, cum_nav: 2.1937, return_nav: 2.641496 },
+  { nav_date: "2026-12-04", nav: 1.0815, cum_nav: 2.2452, return_nav: 2.773572 },
+])
+assert(
+  "SQX078 dividend 复权 is not rechained onto 单位",
+  Math.abs(sqxDividend.at(-1).return_nav - 2.773572) < 1e-6
+    && Math.abs(sqxDividend[0].return_nav - 2.612655) < 1e-6,
 )
 
 const dupFunds = dedupeShareClassDisplayFunds([
