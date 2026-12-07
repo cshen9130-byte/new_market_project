@@ -23,6 +23,7 @@ import {
   type ProductNavIdentity,
 } from "@/lib/server/list-cache-nav-batch"
 import {
+  parentSeriesKeepsDividendGapOverUnitValuation,
   valuationScaleMismatchesSeries,
   valuationTipIsNotAfterSeries,
 } from "@/lib/server/valuation-nav-scale"
@@ -463,8 +464,10 @@ function isSparseGapUnitOnlyCrash(
 function shouldReplaceMergedSeriesWithValuation(
   navSeries: LegacyNavRow[],
   valuation: EmailNavPoint[],
+  beianHao?: string | null,
 ): boolean {
   if (navSeries.length === 0 || valuation.length === 0) return false
+  if (parentSeriesKeepsDividendGapOverUnitValuation(beianHao, navSeries, valuation)) return false
   if (valuationScaleMismatchesSeries(navSeries, valuation)) return true
   // Stale custody/FOF mark behind the platform tip is the same series, not a
   // second scale. Comparing its level to today's tip looks like a >5% crash
@@ -669,11 +672,16 @@ export async function loadDetailNavSeriesFast(opts: {
         short_name || null,
         valuationOpts,
       )
+      // Unit-only FOF 市价 must not replace or extend a parent that already
+      // has 累计/复权 (SBAK10 holdings 1.0287 vs A类 1.0684).
+      if (parentSeriesKeepsDividendGapOverUnitValuation(beian_hao, navSeries, targetedFallback)) {
+        return navSeries
+      }
       const valuationTip = valuationTipDate(targetedFallback)
       // Parent-scale type6/平台 (VN917B 1.7854) vs B-class 虚拟净值 (1.7034) — do not
       // stitch. The 5% crash filter would keep a handful of close days then freeze
       // (product page stuck at 2026-07-03 / 1.7062 while FOF底层 has 2026-08-31 / 1.6153).
-      if (shouldReplaceMergedSeriesWithValuation(navSeries, targetedFallback)) {
+      if (shouldReplaceMergedSeriesWithValuation(navSeries, targetedFallback, beian_hao)) {
         const capDate = [
           behindCache ? cacheTargetDate : "",
           valuationTip,

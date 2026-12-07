@@ -142,6 +142,53 @@ export function shareClassDonorExplainsGap(
   return navSeriesOverlapConsistent(ownPoints, donorPoints)
 }
 
+/**
+ * A parent 估值表 dated one session early can fail the strict overlap test
+ * on a single day (SBAK10 2026-11-27 stores Monday's 1.0618 against Friday's
+ * A类 1.0021). When almost every other unit matches and that outlier is
+ * unit-only, take the donor row so the A类 复权 series can fill the parent.
+ * A 分红 class that misses on most dates still returns null.
+ */
+function repairCollapsedUnitOutliers<T extends {
+  price_date?: string
+  nav_date?: string
+  nav: string | number
+  cumulative_nav?: string | number | null
+  cum_nav_withdrawal?: string | number | null
+}>(target: T[], donor: T[]): T[] | null {
+  if (!seriesHasDividendGap(donor)) return null
+  const donorByDate = new Map<string, T>()
+  for (const row of donor) {
+    const date = rowDay(row)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) donorByDate.set(date, row)
+  }
+  let overlap = 0
+  let agree = 0
+  const disagree: string[] = []
+  for (const row of target) {
+    const point = toDatedNav(row)
+    if (!point) continue
+    const other = donorByDate.get(point.date)
+    const otherPoint = other ? toDatedNav(other) : null
+    if (!otherPoint) continue
+    overlap += 1
+    if (Math.abs(point.nav / otherPoint.nav - 1) <= SHARE_CLASS_NAV_OVERLAP_TOL) agree += 1
+    else disagree.push(point.date)
+  }
+  if (overlap < 8 || agree / overlap < 0.8) return null
+  for (const date of disagree) {
+    const row = target.find((item) => rowDay(item) === date)
+    if (!row || !rowIsCollapsed(row) || !donorByDate.has(date)) return null
+  }
+  if (disagree.length === 0) return target
+  const disagreeSet = new Set(disagree)
+  return target.map((row) => {
+    const date = rowDay(row)
+    if (!disagreeSet.has(date)) return row
+    return { ...donorByDate.get(date)! }
+  })
+}
+
 /** Same as {@link fillMissingNavIfOverlapConsistent}, except a C-class donor is ignored. */
 export function fillMissingNavFromShareClassDonor<T extends {
   price_date?: string
@@ -151,8 +198,11 @@ export function fillMissingNavFromShareClassDonor<T extends {
   cum_nav_withdrawal?: string | number | null
 }>(targetCode: string, donorCode: string, target: T[], donor: T[]): T[] {
   if (!mayUseShareClassNavDonor(targetCode, donorCode)) return target
-  if (!navSeriesOverlapConsistent(target, donor)) return target
-  const filled = carryDividendGapOntoFilledRows(target, fillMissingNavIfOverlapConsistent(target, donor))
+  const aligned = navSeriesOverlapConsistent(target, donor)
+    ? target
+    : repairCollapsedUnitOutliers(target, donor)
+  if (!aligned) return target
+  const filled = carryDividendGapOntoFilledRows(aligned, fillMissingNavIfOverlapConsistent(aligned, donor))
   return replaceSameDayChartSpike(filled, donor)
 }
 
@@ -244,6 +294,34 @@ function positiveNav(raw: string | number | null | undefined): number | null {
   if (raw == null || raw === "") return null
   const n = typeof raw === "number" ? raw : parseFloat(String(raw))
   return Number.isFinite(n) && n > 0 ? n : null
+}
+
+function rowIsCollapsed(row: {
+  nav: string | number
+  cumulative_nav?: string | number | null
+  cum_nav_withdrawal?: string | number | null
+}): boolean {
+  const unit = positiveNav(row.nav)
+  if (unit == null) return false
+  const cum = positiveNav(row.cum_nav_withdrawal) ?? positiveNav(row.cumulative_nav)
+  const adj = positiveNav(row.cumulative_nav)
+  const cumCollapsed = cum == null || Math.abs(cum - unit) / unit <= COLLAPSED_TOL
+  const adjCollapsed = adj == null || Math.abs(adj - unit) / unit <= COLLAPSED_TOL
+  return cumCollapsed && adjCollapsed
+}
+
+function seriesHasDividendGap(rows: Array<{
+  nav: string | number
+  cumulative_nav?: string | number | null
+  cum_nav_withdrawal?: string | number | null
+}>): boolean {
+  return rows.some((row) => {
+    const unit = positiveNav(row.nav)
+    if (unit == null) return false
+    const cum = positiveNav(row.cum_nav_withdrawal) ?? positiveNav(row.cumulative_nav)
+    const adj = positiveNav(row.cumulative_nav)
+    return (cum != null && cum - unit > DIVIDEND_GAP) || (adj != null && adj - unit > DIVIDEND_GAP)
+  })
 }
 
 /** Chart level: 复权, then 累计, then 单位. Matches the detail NAV chart. */

@@ -30,6 +30,51 @@ export function valuationScaleMismatchesSeries(
   return Math.abs(last.valNav / last.seriesNav - 1) > ratio
 }
 
+function positiveLevel(raw: string | number | null | undefined): number | null {
+  if (raw == null || raw === "") return null
+  const n = typeof raw === "number" ? raw : parseFloat(String(raw))
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/**
+ * Parent pages keep a series that already has 累计/复权 when the only
+ * challenger is unit-only FOF 市价.
+ * 俊丹鹰击一号 SBAK10: A类 virtual NAV is 1.0684 / 累计 1.3455 on 2026-12-04.
+ * Holding prices are 1.0287 with 复权 copied from 单位, so the 2026-09-28
+ * unit reset (单位 1 → 累计 1.2771) draws as a loss. A share-class page
+ * (VN917B) can still replace parent-scale type6 with its own valuation.
+ */
+export function parentSeriesKeepsDividendGapOverUnitValuation(
+  beianHao: string | null | undefined,
+  series: Array<{
+    nav?: string | number | null
+    cumulative_nav?: string | number | null
+    cum_nav_withdrawal?: string | number | null
+  }>,
+  valuation: Array<{
+    nav?: string | number | null
+    cumulative_nav?: string | number | null
+  }>,
+): boolean {
+  const code = String(beianHao ?? "").trim().toUpperCase()
+  if (!code || /[ABC]$/u.test(code)) return false
+  if (series.length === 0 || valuation.length === 0) return false
+  const hasGap = series.some((row) => {
+    const unit = positiveLevel(row.nav)
+    if (unit == null) return false
+    const cum = positiveLevel(row.cum_nav_withdrawal) ?? positiveLevel(row.cumulative_nav)
+    const adj = positiveLevel(row.cumulative_nav)
+    return (cum != null && cum - unit > 0.03) || (adj != null && adj - unit > 0.03)
+  })
+  if (!hasGap) return false
+  return valuation.every((point) => {
+    const unit = positiveLevel(point.nav)
+    const cum = positiveLevel(point.cumulative_nav)
+    if (unit == null || cum == null) return true
+    return Math.abs(cum - unit) / unit <= 0.005
+  })
+}
+
 /**
  * True when the valuation series does not extend past the platform tip.
  * An older mark must not replace platform history: its level can sit well

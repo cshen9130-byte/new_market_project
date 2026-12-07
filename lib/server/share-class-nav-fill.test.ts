@@ -153,3 +153,61 @@ test("B类 unit-only tail after parent history keeps the parent 复权 gap", () 
   assert.ok(Math.abs(Number(d27.cumulative_nav) / Number(d26.cumulative_nav) - 1.1206 / 1.1186) < 0.001)
 })
 
+test("a unit-only parent outlier is replaced so A类 复权 can fill", () => {
+  const target = []
+  const donor = []
+  for (let day = 1; day <= 12; day += 1) {
+    const date = `2026-10-${String(day).padStart(2, "0")}`
+    target.push({
+      price_date: date,
+      nav: "1.0034",
+      cumulative_nav: "1.0034",
+      cum_nav_withdrawal: "1.0034",
+    })
+    donor.push({
+      price_date: date,
+      nav: "1.0034",
+      cumulative_nav: "1.2992",
+      cum_nav_withdrawal: "1.2805",
+    })
+  }
+  target.push({
+    price_date: "2026-11-27",
+    nav: "1.0618",
+    cumulative_nav: "1.0618",
+    cum_nav_withdrawal: "1.0618",
+  })
+  donor.push({
+    price_date: "2026-11-27",
+    nav: "1.0021",
+    cumulative_nav: "1.2976",
+    cum_nav_withdrawal: "1.2792",
+  })
+  donor.push({
+    price_date: "2026-11-30",
+    nav: "1.0618",
+    cumulative_nav: "1.3749",
+    cum_nav_withdrawal: "1.3389",
+  })
+  const filled = fillMissingNavFromShareClassDonor("SBAK10", "BAK10A", target, donor)
+  const nov27 = filled.find((row) => row.price_date === "2026-11-27")
+  const nov30 = filled.find((row) => row.price_date === "2026-11-30")
+  assert.equal(nov27?.nav, "1.0021")
+  assert.ok(nov27 && Number(nov27.cum_nav_withdrawal) > 1.2)
+  assert.equal(nov30?.nav, "1.0618")
+  assert.ok(nov30 && Number(nov30.cum_nav_withdrawal) > 1.3)
+})
+
+test("a dividend class that misses most unit dates is not repaired", () => {
+  const target = []
+  const donor = []
+  for (let day = 1; day <= 12; day += 1) {
+    const date = `2026-10-${String(day).padStart(2, "0")}`
+    target.push({ price_date: date, nav: "1.10", cumulative_nav: "1.10", cum_nav_withdrawal: "1.10" })
+    donor.push({ price_date: date, nav: "1.40", cumulative_nav: "1.80", cum_nav_withdrawal: "1.70" })
+  }
+  const filled = fillMissingNavFromShareClassDonor("SBAK10", "BAK10A", target, donor)
+  assert.equal(filled.length, target.length)
+  assert.equal(filled[0]?.nav, "1.10")
+})
+

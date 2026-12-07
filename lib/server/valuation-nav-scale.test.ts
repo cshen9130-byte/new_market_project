@@ -4,6 +4,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
+  parentSeriesKeepsDividendGapOverUnitValuation,
   valuationScaleMismatchesSeries,
   valuationTipIsNotAfterSeries,
 } from "./valuation-nav-scale"
@@ -23,5 +24,31 @@ describe("valuationTipIsNotAfterSeries", () => {
     const series = [{ price_date: "2026-07-03", nav: "1.7062" }]
     const valuation = [{ price_date: "2026-08-31", nav: "1.6153" }]
     assert.equal(valuationTipIsNotAfterSeries(series, valuation), false)
+  })
+})
+
+describe("parentSeriesKeepsDividendGapOverUnitValuation", () => {
+  it("keeps 俊丹鹰击一号 复权 when FOF holdings are unit-only", () => {
+    assert.equal(parentSeriesKeepsDividendGapOverUnitValuation(
+      "SBAK10",
+      [{ nav: "1.0684", cumulative_nav: "1.3834", cum_nav_withdrawal: "1.3455" }],
+      [{ nav: "1.0287", cumulative_nav: null }],
+    ), true)
+  })
+
+  it("still lets a share-class page replace parent-scale type6", () => {
+    assert.equal(parentSeriesKeepsDividendGapOverUnitValuation(
+      "VN917B",
+      [{ nav: "1.7854", cumulative_nav: "1.90", cum_nav_withdrawal: "1.85" }],
+      [{ nav: "1.7034", cumulative_nav: null }],
+    ), false)
+  })
+
+  it("does not protect a parent series that has no dividend gap", () => {
+    assert.equal(parentSeriesKeepsDividendGapOverUnitValuation(
+      "SBAK10",
+      [{ nav: "1.0287", cumulative_nav: "1.0287", cum_nav_withdrawal: "1.0287" }],
+      [{ nav: "1.0200", cumulative_nav: null }],
+    ), false)
   })
 })
