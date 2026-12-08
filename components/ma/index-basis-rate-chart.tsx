@@ -22,7 +22,7 @@ import {
   type CtpTick,
   type IndexProduct,
 } from "@/lib/client/ctp-market"
-import { INDEX_CHART_COLOR, type SpotSnapshot } from "@/lib/client/realtime-overlay"
+import { INDEX_CHART_COLOR, spotCloseForBasis, type SpotSnapshot } from "@/lib/client/realtime-overlay"
 import { bucketTime, formatCandleTime, getTimeframe, isIntradayTimeframe, shanghaiWallUnix, type TimeframeId } from "@/lib/client/timeframes"
 import { useOwnContractBasis, useRollingBasisRate, type BasisRatePoint } from "@/hooks/use-rolling-basis"
 import { sessionOpenEchartsMarkLine } from "@/lib/client/session-opens"
@@ -141,7 +141,11 @@ export function IndexBasisRateChart({
   const days = symbol ? daysForBasisBar(symbol) : null
   const nearExpiry = symbol ? isNearCffexExpiry(symbol) : false
   const lastFut = quote?.last ?? tfCandles.at(-1)?.close ?? candles.at(-1)?.close ?? null
-  const lastSpot = spot?.price ?? spotBars.at(-1)?.close ?? spot?.bars.at(-1)?.close ?? null
+  const lastSpot = spotCloseForBasis(
+    { price: spot?.price, date: spot?.date },
+    spotBars.length ? spotBars : spot?.bars || [],
+    quote?.trade_date,
+  )
   const lastPts = lastFut != null && lastSpot != null ? basisPoints(lastFut, lastSpot) : null
   const lastRawPct = lastPts != null && lastSpot ? (lastPts / lastSpot) * 100 : null
   const lastBasis = lastFut != null && lastSpot != null

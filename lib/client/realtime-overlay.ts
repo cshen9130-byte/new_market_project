@@ -34,8 +34,39 @@ export type SpotSnapshot = {
   preClose: number | null
   change: number | null
   pct: number | null
+  /** Session date of `price`, YYYY-MM-DD in Shanghai. */
+  date?: string | null
   updateTime: string | null
   bars: OverlayPoint[]
+}
+
+/** `chinaWallToUnix` stores Shanghai wall time in the UTC fields. */
+export function shanghaiWallDay(unix: number) {
+  const d = new Date(unix * 1000)
+  const p = (n: number) => String(n).padStart(2, "0")
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`
+}
+
+/**
+ * Spot leg for a live annualized basis print.
+ * Today's futures against yesterday's index close turns a rally into false 升水.
+ * A live print is kept when it has no date or its date is this futures session.
+ * A daily bar from an earlier session is dropped.
+ */
+export function spotCloseForBasis(
+  live: { price?: number | null; date?: string | null },
+  bars: OverlayPoint[],
+  futuresTradeDate?: string | null,
+): number | null {
+  const futDay = (futuresTradeDate || "").slice(0, 10)
+  const liveDay = (live.date || "").slice(0, 10)
+  const livePrice = live.price
+  const dated = /^\d{4}-\d{2}-\d{2}$/.test(futDay) && /^\d{4}-\d{2}-\d{2}$/.test(liveDay)
+  if (livePrice != null && livePrice > 0 && (!dated || liveDay >= futDay)) return livePrice
+  const bar = bars.at(-1)
+  if (!bar || !(bar.close > 0)) return null
+  if (/^\d{4}-\d{2}-\d{2}$/.test(futDay) && shanghaiWallDay(bar.time) < futDay) return null
+  return bar.close
 }
 
 export type IvSnapshot = {

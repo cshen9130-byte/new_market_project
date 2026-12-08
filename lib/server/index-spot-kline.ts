@@ -1,5 +1,5 @@
 import type { IndexProduct } from "@/lib/client/ctp-market"
-import { INDEX_SPOT, type OverlayPoint } from "@/lib/client/realtime-overlay"
+import { INDEX_SPOT, shanghaiWallDay, type OverlayPoint } from "@/lib/client/realtime-overlay"
 import { aggregateCloseSeries, type TimeframeId } from "@/lib/client/timeframes"
 import { query } from "@/lib/db"
 import { chinaWallToUnix, sinaGet } from "@/lib/server/sina-fetch"
@@ -77,6 +77,24 @@ const SCALE: Partial<Record<TimeframeId, number>> = {
 
 const cache = new Map<string, { at: number; data: OverlayPoint[] }>()
 
+/** Sina's daily series is published after the close. Until then the last bar is yesterday. */
+async function withLatestSession(sina: string, daily: OverlayPoint[]) {
+  let tip: OverlayPoint[] = []
+  try {
+    tip = await fetchScale(sina, 1, 1)
+  } catch {
+    return daily
+  }
+  const lastMin = tip.at(-1)
+  if (!lastMin || !(lastMin.close > 0)) return daily
+  const day = shanghaiWallDay(lastMin.time)
+  const stamp = chinaWallToUnix(`${day} 00:00:00`)
+  if (stamp == null) return daily
+  const lastDaily = daily.at(-1)
+  if (lastDaily && lastDaily.time > stamp) return daily
+  return sortUnique([...daily.filter((bar) => bar.time !== stamp), { time: stamp, close: lastMin.close }])
+}
+
 export async function getIndexSpotKline(product: IndexProduct, interval: TimeframeId) {
   const key = `${product}:${interval}`
   const ttl = interval === "1d" || interval === "1w" || interval === "1M" ? 60_000 : 12_000
@@ -97,7 +115,7 @@ export async function getIndexSpotKline(product: IndexProduct, interval: Timefra
   } else {
     const sinaDaily = await fetchScale(sina, 240, 400)
     const dbDaily = await fetchDailyFromDb(product)
-    const daily = sortUnique([...dbDaily, ...sinaDaily])
+    const daily = await withLatestSession(sina, sortUnique([...dbDaily, ...sinaDaily]))
     data = interval === "1d" ? daily : aggregateCloseSeries(daily, interval)
   }
 
