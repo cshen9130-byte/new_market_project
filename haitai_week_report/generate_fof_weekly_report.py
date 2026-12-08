@@ -689,7 +689,10 @@ def configure_cn_font() -> tuple[FontProperties | None, FontProperties | None]:
     matplotlib.rcParams["axes.unicode_minus"] = False
     # locl in Source Han / Noto CJK follows this tag. zh-Hans keeps 与 and 复
     # on the simplified shapes even if a collection opens on the Japanese face.
-    matplotlib.rcParams["text.language"] = "zh-Hans"
+    # Matplotlib 3.10 on the report host has no text.language key. Assigning it
+    # raises and aborts every holdings report, so only set it when it exists.
+    if "text.language" in matplotlib.rcParams:
+        matplotlib.rcParams["text.language"] = "zh-Hans"
     if not path:
         return None, None
 
