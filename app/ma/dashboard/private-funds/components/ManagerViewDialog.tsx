@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Search, X } from "lucide-react"
 
 const MAX_VIEW_LENGTH = 800
@@ -79,6 +79,8 @@ export function ManagerViewDialog({
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
   const [bandFilter, setBandFilter] = useState<Set<VolBand>>(new Set())
   const [job, setJob] = useState<RegenJob | null>(null)
+  const textRef = useRef<HTMLTextAreaElement>(null)
+  const pinTextStart = useRef(false)
 
   async function loadSnapshot() {
     setLoading(true)
@@ -123,6 +125,31 @@ export function ManagerViewDialog({
   }, [open])
 
   useEffect(() => {
+    if (!open) return
+    const el = textRef.current
+    if (!el) return
+    const prev = el.scrollTop
+    const caret = el.selectionStart ?? el.value.length
+    el.style.height = "auto"
+    const cap = Math.min(480, Math.max(240, Math.round(window.innerHeight * 0.5)))
+    const next = Math.min(Math.max(el.scrollHeight, 240), cap)
+    el.style.height = `${next}px`
+    if (pinTextStart.current) {
+      pinTextStart.current = false
+      const pin = () => {
+        const node = textRef.current
+        if (!node) return
+        node.setSelectionRange(0, 0)
+        node.scrollTop = 0
+      }
+      pin()
+      requestAnimationFrame(pin)
+      return
+    }
+    el.scrollTop = caret >= el.value.length - 1 ? el.scrollHeight : prev
+  }, [open, text])
+
+  useEffect(() => {
     if (!job || job.status !== "running") return
     let cancelled = false
     const timer = window.setInterval(() => {
@@ -138,9 +165,11 @@ export function ManagerViewDialog({
           onUpdated?.()
           if (json.job.status === "done") {
             const fail = json.job.failed.length
+            const sample = json.job.failed[0]?.error?.replace(/\s+/g, " ").trim()
+            const shared = Boolean(sample) && json.job.failed.every((item) => item.error === json.job.failed[0]?.error)
             setMessage(
               fail
-                ? `已更新 ${json.job.updated} 份持仓版，${fail} 个失败`
+                ? `已更新 ${json.job.updated} 份持仓版，${fail} 个失败${shared ? `：${sample}` : ""}`
                 : `已更新 ${json.job.updated} 份最新一周持仓版`,
             )
           } else {
@@ -197,6 +226,7 @@ export function ManagerViewDialog({
   function applyTemplate(template: ManagerViewTemplate | null) {
     setSelectedTemplateId(template?.id ?? null)
     if (template) {
+      pinTextStart.current = true
       setText(template.text)
       setTemplateName(template.name)
     }
@@ -345,11 +375,16 @@ export function ManagerViewDialog({
             ))}
           </div>
           <textarea
+            ref={textRef}
             value={text}
             maxLength={MAX_VIEW_LENGTH}
-            onChange={(e) => setText(e.target.value.slice(0, MAX_VIEW_LENGTH))}
+            onChange={(e) => {
+              const next = e.target.value.slice(0, MAX_VIEW_LENGTH)
+              if (next.length - text.length > 40) pinTextStart.current = true
+              setText(next)
+            }}
             placeholder="写入本周基金经理观点。留空则显示「本周暂无」。"
-            className="w-full min-h-[140px] rounded-md border border-border bg-background px-3 py-2 text-sm leading-6 focus:outline-none focus:ring-1 focus:ring-ring"
+            className="w-full min-h-[240px] resize-y rounded-md border border-border bg-background px-3 py-2 text-sm leading-6 focus:outline-none focus:ring-1 focus:ring-ring"
           />
           <div className="flex flex-wrap items-center gap-2">
             <input
