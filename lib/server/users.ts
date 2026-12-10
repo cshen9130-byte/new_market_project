@@ -16,6 +16,8 @@ export type PagePermissions = {
   pfInvestmentPool?: boolean
   pfTraderManage?: boolean
   pfCompareAccount?: boolean
+  /** 勾选后：可登录子账户量化交易系统。管理员默认可用。 */
+  tradingDesk?: boolean
   /** 指令模块角色：基金经理 / 总经理 / 产品运维（旧字段，兼容单角色） */
   instructionRole?: "fund_manager" | "general_manager" | "ops" | ""
   /** 指令模块角色列表；一个账户可同时担任多个角色 */

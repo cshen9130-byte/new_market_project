@@ -63,6 +63,11 @@ export function canModifyCompareAccount(user: User | null | undefined): boolean 
   return hasMaScopedPermission(user, "pfCompareAccount")
 }
 
+/** 子账户量化交易系统。管理员默认可用，普通账户需勾选交易权限。 */
+export function canAccessTradingDesk(user: User | null | undefined): boolean {
+  return hasMaScopedPermission(user, "tradingDesk")
+}
+
 /** 可进入私募基金「投资」页签 */
 export function canAccessInvestmentTab(user: User | null | undefined): boolean {
   if (!user) return false

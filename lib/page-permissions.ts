@@ -15,6 +15,7 @@ export const PERM_COLUMNS: { key: keyof PagePermissions; label: string; hint?: s
   { key: "pfInvestmentPool", label: "私募基金-投资（投资池）", hint: "勾选后可访问投资概览、在管产品、FOF底层、MOM底层、资料列表、穿透合规" },
   { key: "pfTraderManage", label: "盘手管理", hint: "勾选后可在运维团队数据中关联产品与 MOM 账户" },
   { key: "pfCompareAccount", label: "修改对比账户", hint: "勾选后可在产品页账户对比中切换对比账户" },
+  { key: "tradingDesk", label: "交易权限", hint: "勾选后可登录子账户量化交易系统" },
 ]
 
 export function buildPermissionsSnapshot(source: PagePermissions | undefined): PagePermissions {
