@@ -1,13 +1,13 @@
 /**
  * PM abbreviation for 单账户总览, keyed by 资金账号.
  * Source: 单账户对应pm缩写.docx (fund, broker, account, PM).
- * 大风木盛水长 807635 邹C, 衡颐鼎燧1号 85121150 Eric,
+ * 大风木盛水长 807635 大谢, 衡颐鼎燧1号 85121150 Eric,
  * 金舆基石一号 807690 王JN, 瑞达期货 2120626 李WJ were filled in later.
  * Accounts absent from this map stay blank.
  */
 const PM_BY_ACCOUNT: Record<string, string> = {
   "8010101763": "黄CF",
-  "807635": "邹C",
+  "807635": "大谢",
   "807636": "胡GX",
   "807690": "王JN",
   "8001005006": "华X",
