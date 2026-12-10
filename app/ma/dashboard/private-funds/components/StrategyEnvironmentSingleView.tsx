@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react"
 import type { TeamStrategyNode } from "@/lib/ma/team-strategy-tree"
 import { DabanHotThemesChart } from "./DabanHotThemesChart"
+import { DabanLimitUpDailyChart } from "./DabanLimitUpDailyChart"
+import { DabanTemperatureCharts } from "./DabanTemperatureCharts"
 
 function LevelRow({
   label,
@@ -135,7 +137,13 @@ export function StrategyEnvironmentSingleView() {
         </div>
       )}
 
-      {l2 === "打板" && <DabanHotThemesChart />}
+      {l2 === "打板" && (
+        <>
+          <DabanTemperatureCharts />
+          <DabanHotThemesChart />
+          <DabanLimitUpDailyChart />
+        </>
+      )}
     </div>
   )
 }

@@ -587,6 +587,18 @@ cron.schedule("30 18 * * 1-5", () => {
     })()
   }, { timezone: "Asia/Shanghai", recoverMissedExecutions: true })
 
+  // 11:31 locks the morning 打板 tape. 15:02 locks the close.
+  // Opening the page also writes the slot, so a missed cron still fills in
+  // while the morning pool is unchanged (11:31–12:59).
+  const snapDaban = (when: string) => {
+    void import("./daban-temperature")
+      .then((mod) => mod.loadDabanTemperature(true))
+      .then(() => console.log(`[daban-temperature] ${when} snapshot`))
+      .catch((e) => console.error("[daban-temperature] scheduler error:", e))
+  }
+  cron.schedule("31 11 * * 1-5", () => snapDaban("morning"), { timezone: "Asia/Shanghai" })
+  cron.schedule("2 15 * * 1-5", () => snapDaban("close"), { timezone: "Asia/Shanghai" })
+
   registerDefaultIvMinuteCapture()
 
   console.log("[background-jobs] cron schedules registered")
