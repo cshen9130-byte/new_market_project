@@ -19,7 +19,9 @@ import { query } from "@/lib/db"
 import { curlJson } from "@/lib/server/quote-http"
 import {
   amountToYi,
+  averageChange,
   brokeInMorning,
+  hasLimitTape,
   heldThroughMorning,
   sessionPhase,
   shanghaiClock,
@@ -75,9 +77,19 @@ type MinutePoint = { hhmm: string; price: number; amount: number }
 type MinuteBook = { date: string; prev: number; points: MinutePoint[] }
 
 const EMPTY_STORE: Store = { version: STORE_VERSION, slots: {} }
+const BARS_MS = 10 * 60 * 1000
 
-let memory: { at: number; data: DabanTemperaturePayload } | null = null
-let inflight: Promise<DabanTemperaturePayload> | null = null
+type TempBox = {
+  memory: { at: number; data: DabanTemperaturePayload } | null
+  inflight: Promise<DabanTemperaturePayload> | null
+  bars: Map<string, { at: number; bars: Bar[] }>
+}
+
+function tempBox(): TempBox {
+  const g = globalThis as typeof globalThis & { __dabanTemperature?: TempBox }
+  if (!g.__dabanTemperature) g.__dabanTemperature = { memory: null, inflight: null, bars: new Map() }
+  return g.__dabanTemperature
+}
 
 function storePath(): string {
   return path.join(process.cwd(), "data", "runtime", "daban-temperature.json")
@@ -207,9 +219,13 @@ function parseM30(json: unknown, code: string): Bar[] {
 }
 
 async function loadM30(code: string): Promise<Bar[]> {
+  const hit = tempBox().bars.get(code)
+  if (hit && Date.now() - hit.at < BARS_MS) return hit.bars
   const url = `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param=${code},m30,,320`
   const json = await curlJson(url, QQ_REFERER, { timeoutSec: 20, attempts: 2 })
-  return parseM30(json, code)
+  const bars = parseM30(json, code)
+  if (bars.length) tempBox().bars.set(code, { at: Date.now(), bars })
+  return bars
 }
 
 function parseMinute(json: unknown, code: string): MinuteBook | null {
@@ -318,20 +334,25 @@ async function loadAmountYi(from: string, to: string): Promise<Map<string, numbe
   return out
 }
 
+function changePct(close: number | null, prev: number | null): number | null {
+  if (close == null || prev == null || !(prev > 0)) return null
+  return round2((close / prev - 1) * 100)
+}
+
 function applyBarMarket(
   slot: Slot,
   date: string,
   half: DabanHalf,
   sh: Bar[],
   sz: Bar[],
-  prevClose: number | null,
+  shPrev: number | null,
+  szPrev: number | null,
   dayAmount: number | null,
+  keepIndex: boolean,
 ) {
-  if (slot.indexPct == null) {
-    const hhmm = half === "am" ? "1130" : "1500"
-    const close = closeAt(sh, date, hhmm)
-    if (close != null && prevClose != null && prevClose > 0) slot.indexPct = round2((close / prevClose - 1) * 100)
-  }
+  const hhmm = half === "am" ? "1130" : "1500"
+  const nextIndex = averageChange(changePct(closeAt(sh, date, hhmm), shPrev), changePct(closeAt(sz, date, hhmm), szPrev))
+  if (nextIndex != null && (!keepIndex || slot.indexPct == null)) slot.indexPct = nextIndex
   if (slot.amountYi != null || dayAmount == null) return
   if (half === "pm") {
     slot.amountYi = dayAmount
@@ -342,11 +363,16 @@ function applyBarMarket(
   slot.amountYi = splitCumulative(dayAmount, part, all)
 }
 
+function minuteChange(book: MinuteBook | null, hhmm: string): number | null {
+  if (!book) return null
+  const point = atMinute(book, hhmm)
+  if (!point) return null
+  return round2((point.price / book.prev - 1) * 100)
+}
+
 function applyMinuteMarket(slot: Slot, sh: MinuteBook | null, sz: MinuteBook | null, hhmm: string) {
-  if (sh) {
-    const point = atMinute(sh, hhmm)
-    if (point) slot.indexPct = round2((point.price / sh.prev - 1) * 100)
-  }
+  const nextIndex = averageChange(minuteChange(sh, hhmm), minuteChange(sz, hhmm))
+  if (nextIndex != null) slot.indexPct = nextIndex
   if (!sh || !sz) return
   const shPoint = atMinute(sh, hhmm)
   const szPoint = atMinute(sz, hhmm)
@@ -403,11 +429,11 @@ function payloadFrom(store: Store, dates: string[], clock: { date: string; hhmm:
     if (!slot) continue
     const liveAm = date === clock.date && phase === "morning"
     const livePm = date === clock.date && phase === "afternoon"
-    if (slot.am) points.push(toPoint(date, "am", slot.am, liveAm))
-    const showPm = slot.pm && (date !== clock.date || (phase !== "morning" && phase !== "lunch"))
+    if (slot.am && hasLimitTape(slot.am)) points.push(toPoint(date, "am", slot.am, liveAm))
+    const showPm = slot.pm && hasLimitTape(slot.pm) && (date !== clock.date || (phase !== "morning" && phase !== "lunch"))
     if (showPm && slot.pm) points.push(toPoint(date, "pm", slot.pm, livePm))
   }
-  return { clock: `${clock.date} ${clock.hhmm}`, phase, indexName: "上证指数", points }
+  return { clock: `${clock.date} ${clock.hhmm}`, phase, indexName: "指数", points }
 }
 
 async function compute(): Promise<DabanTemperaturePayload> {
@@ -507,14 +533,17 @@ async function compute(): Promise<DabanTemperaturePayload> {
       console.warn("[daban-temperature] amount", err instanceof Error ? err.message || String(err) : err)
     }
   }
-  const prev = prevCloseMap(shBars, tradingDates(shBars))
+  const shPrev = prevCloseMap(shBars, tradingDates(shBars))
+  const szPrev = prevCloseMap(szBars, tradingDates(szBars))
   for (const date of sorted) {
     const slot = store.slots[date]
     if (!slot) continue
     const dayAmount = date === clock.date ? null : (amounts.get(date) ?? null)
-    const previous = prev.get(date) ?? null
-    if (slot.am) applyBarMarket(slot.am, date, "am", shBars, szBars, previous, dayAmount)
-    if (slot.pm) applyBarMarket(slot.pm, date, "pm", shBars, szBars, previous, dayAmount)
+    const keepIndex = date === clock.date
+    const previousSh = shPrev.get(date) ?? null
+    const previousSz = szPrev.get(date) ?? null
+    if (slot.am) applyBarMarket(slot.am, date, "am", shBars, szBars, previousSh, previousSz, dayAmount, keepIndex)
+    if (slot.pm) applyBarMarket(slot.pm, date, "pm", shBars, szBars, previousSh, previousSz, dayAmount, keepIndex)
   }
 
   prune(store, sorted)
@@ -526,17 +555,43 @@ async function compute(): Promise<DabanTemperaturePayload> {
   return payloadFrom(store, sorted, clock, phase)
 }
 
-export function loadDabanTemperature(force = false): Promise<DabanTemperaturePayload> {
-  if (!force && memory && Date.now() - memory.at < MEM_MS) return Promise.resolve(memory.data)
-  if (!force && inflight) return inflight
+function snapshotFromStore(): DabanTemperaturePayload | null {
+  const store = readStore()
+  const dates = Object.keys(store.slots).sort()
+  if (!dates.length) return null
+  const clock = shanghaiClock()
+  const data = payloadFrom(store, dates, clock, sessionPhase(clock.minutes))
+  return data.points.length ? data : null
+}
+
+function beginCompute(): Promise<DabanTemperaturePayload> {
+  const box = tempBox()
+  if (box.inflight) return box.inflight
   const run = compute()
     .then((data) => {
-      memory = { at: Date.now(), data }
+      box.memory = { at: Date.now(), data }
       return data
     })
     .finally(() => {
-      if (inflight === run) inflight = null
+      if (box.inflight === run) box.inflight = null
     })
-  inflight = run
+  box.inflight = run
   return run
+}
+
+/** Page reads return the last snapshot immediately. A follower waits for the refresh. */
+export function readDabanTemperature(force = false): Promise<{ data: DabanTemperaturePayload; stale: boolean }> {
+  const box = tempBox()
+  if (!force && box.memory && Date.now() - box.memory.at < MEM_MS) {
+    return Promise.resolve({ data: box.memory.data, stale: false })
+  }
+  if (!force && box.inflight) return box.inflight.then((data) => ({ data, stale: false }))
+  const snap = force ? null : box.memory?.data ?? snapshotFromStore()
+  const run = beginCompute()
+  if (snap) return Promise.resolve({ data: snap, stale: true })
+  return run.then((data) => ({ data, stale: false }))
+}
+
+export function loadDabanTemperature(force = false): Promise<DabanTemperaturePayload> {
+  return readDabanTemperature(force).then((result) => result.data)
 }

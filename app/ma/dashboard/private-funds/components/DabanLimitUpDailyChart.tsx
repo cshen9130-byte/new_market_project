@@ -2,6 +2,28 @@
 
 import { useEffect, useMemo, useState } from "react"
 import ReactECharts from "echarts-for-react"
+import { ChartCalcHelpButton } from "@/app/ma/dashboard/private-funds/[beian_hao]/valuation/ChartCalcHelpButton"
+import { fetchDabanJson } from "./daban-fetch"
+
+const LIMIT_UP_HELP = [
+  {
+    title: "上栏",
+    paragraphs: [
+      "每个交易日收盘仍封在涨停的 A 股家数，按东财涨停池的收盘口径。没有涨停名单的日期画成灰色竖带，不补数。之后的交易日按同样口径每天补上。",
+    ],
+  },
+  {
+    title: "中栏题材",
+    paragraphs: [
+      "把当天涨停股按东财概念的静态归属计数。一只股票可以属于多个概念，各概念分别加。去掉股东户数增减、增减持计划、微盘股这类风格或事件标签。",
+      "当天家数最多的概念画在它自己的行上。并列第一的都标出。出现不足 3 个交易日的概念并进「其他题材」。",
+    ],
+  },
+  {
+    title: "下栏行业",
+    paragraphs: ["同一天的涨停股再按申万一级行业计数，画出家数最多的行业。并列第一的都标出。"],
+  },
+]
 
 const BAR = "#c62828"
 const THEME = "#d84343"
@@ -76,16 +98,14 @@ export function DabanLimitUpDailyChart() {
 
   useEffect(() => {
     const ctrl = new AbortController()
-    fetch("/ma/api/private-funds/market/strategy-environment/daban-limit-up-daily", { signal: ctrl.signal, cache: "no-store" })
-      .then(async (res) => {
-        const json = await res.json()
-        if (!res.ok) throw new Error(typeof json?.error === "string" ? json.error : "加载失败")
-        setData(json as Payload)
-      })
-      .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === "AbortError") return
-        setError(err instanceof Error ? err.message : "加载失败")
-      })
+    fetchDabanJson<Payload>("/ma/api/private-funds/market/strategy-environment/daban-limit-up-daily", ctrl.signal, (json) => {
+      if (ctrl.signal.aborted) return
+      setData(json)
+      setError(null)
+    }).catch((err: unknown) => {
+      if (ctrl.signal.aborted) return
+      setError(err instanceof Error ? err.message : "加载失败")
+    })
     return () => ctrl.abort()
   }, [])
 
@@ -96,7 +116,10 @@ export function DabanLimitUpDailyChart() {
       {error && <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
       {!data && !error && <div className="flex h-24 items-center text-sm text-zinc-500">正在读取每日涨停与题材归属…</div>}
       {built && (
-        <div className="rounded-xl border border-border/60 bg-white p-3 shadow-sm">
+        <div className="relative rounded-xl border border-border/60 bg-white p-3 shadow-sm">
+          <div className="absolute right-3 top-3 z-10">
+            <ChartCalcHelpButton heading="每日涨停" align="end" blocks={LIMIT_UP_HELP} />
+          </div>
           <ReactECharts option={built.option} style={{ height: built.height, width: "100%" }} notMerge lazyUpdate />
           <p className="mt-2 text-xs leading-5 text-zinc-500">
             上栏是每天收盘涨停的 A 股家数。中栏标出当天涨停股最集中的概念题材，下栏标出最集中的申万一级行业；一只股票可以属于多个题材，各题材分别计数，并列第一的都标出。

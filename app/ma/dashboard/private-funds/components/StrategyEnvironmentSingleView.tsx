@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react"
 import type { TeamStrategyNode } from "@/lib/ma/team-strategy-tree"
+import { DabanFundMainlineCharts } from "./DabanFundMainlineCharts"
 import { DabanHotThemesChart } from "./DabanHotThemesChart"
 import { DabanLimitUpDailyChart } from "./DabanLimitUpDailyChart"
 import { DabanTemperatureCharts } from "./DabanTemperatureCharts"
@@ -137,13 +138,14 @@ export function StrategyEnvironmentSingleView() {
         </div>
       )}
 
-      {l2 === "打板" && (
+      {l2 === "打板" && !l3 && (
         <>
           <DabanTemperatureCharts />
           <DabanHotThemesChart />
           <DabanLimitUpDailyChart />
         </>
       )}
+      {l2 === "打板" && l3 && <DabanFundMainlineCharts l1={l1} l2={l2} l3={l3} />}
     </div>
   )
 }

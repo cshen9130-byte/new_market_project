@@ -127,13 +127,21 @@ async function loadSealedAfter(afterDate: string): Promise<{ rows: SealedRow[]; 
      ORDER BY trade_date, ts_code`,
     [afterDate],
   )
-  const calendarRows = await query<{ trade_date: string }>(
-    `SELECT DISTINCT trade_date::text AS trade_date
-     FROM raw_ashare_daily
-     WHERE trade_date >= DATE '2024-09-20'
-     ORDER BY 1`,
-  )
-  return { rows, calendar: calendarRows.map((row) => row.trade_date.slice(0, 10)) }
+  let calendar: string[] = []
+  try {
+    const calendarRows = await query<{ trade_date: string }>(
+      `SELECT trade_date::text AS trade_date
+       FROM raw_ashare_index_daily
+       WHERE ts_code = '000001.SH'
+         AND trade_date > $1::date
+       ORDER BY trade_date`,
+      [afterDate],
+    )
+    calendar = calendarRows.map((row) => row.trade_date.slice(0, 10))
+  } catch (err) {
+    console.warn("[daban-limit-up-daily] calendar", err instanceof Error ? err.message : err)
+  }
+  return { rows, calendar }
 }
 
 async function aggregateDays(rows: SealedRow[]): Promise<Day[]> {
@@ -196,7 +204,53 @@ function extendOrder(order: string[], days: Day[], pick: (day: Day) => string[])
   return extra.length ? [...order, ...extra] : order
 }
 
-export async function loadDabanLimitUpDaily(): Promise<Payload> {
+const LIMIT_FRESH_MS = 5 * 60 * 1000
+
+type LimitCache = { at: number; baseStamp: string; payload: Payload }
+
+type LimitBox = { memory: LimitCache | null; inflight: Promise<Payload> | null }
+
+function limitBox(): LimitBox {
+  const g = globalThis as typeof globalThis & { __dabanLimitUpDaily?: LimitBox }
+  if (!g.__dabanLimitUpDaily) g.__dabanLimitUpDaily = { memory: null, inflight: null }
+  return g.__dabanLimitUpDaily
+}
+
+function limitCachePath(): string {
+  return path.join(process.cwd(), "data", "runtime", "daban-limit-up-daily.json")
+}
+
+function baseStamp(): string {
+  try {
+    return String(fs.statSync(dataPath("daban_daily_limit_up.json")).mtimeMs)
+  } catch {
+    return ""
+  }
+}
+
+function readLimitDisk(): LimitCache | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(limitCachePath(), "utf8")) as LimitCache
+    if (!parsed?.payload?.days || !Array.isArray(parsed.payload.days)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeLimitDisk(entry: LimitCache) {
+  try {
+    const file = limitCachePath()
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const tmp = `${file}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(entry))
+    fs.renameSync(tmp, file)
+  } catch (err) {
+    console.warn("[daban-limit-up-daily] cache write", err instanceof Error ? err.message : err)
+  }
+}
+
+async function computeLimitUp(): Promise<Payload> {
   const base = readJson<Payload>("daban_daily_limit_up.json")
   const baseDays = [...base.days].sort((a, b) => a.date.localeCompare(b.date))
   const lastStored = baseDays[baseDays.length - 1]?.date ?? base.start
@@ -242,4 +296,43 @@ export async function loadDabanLimitUpDaily(): Promise<Payload> {
     industryOrder: extendOrder(base.industryOrder, merged, (day) => day.industry),
     gaps,
   }
+}
+
+function beginLimitUp(): Promise<Payload> {
+  const box = limitBox()
+  if (box.inflight) return box.inflight
+  const run = computeLimitUp()
+    .then((payload) => {
+      const entry = { at: Date.now(), baseStamp: baseStamp(), payload }
+      box.memory = entry
+      writeLimitDisk(entry)
+      return payload
+    })
+    .finally(() => {
+      if (box.inflight === run) box.inflight = null
+    })
+  box.inflight = run
+  return run
+}
+
+export function readDabanLimitUpDaily(): Promise<{ data: Payload; stale: boolean }> {
+  const box = limitBox()
+  const stamp = baseStamp()
+  const memoryFresh = box.memory != null && box.memory.baseStamp === stamp && Date.now() - box.memory.at < LIMIT_FRESH_MS
+  if (memoryFresh && box.memory) return Promise.resolve({ data: box.memory.payload, stale: false })
+  if (box.inflight) return box.inflight.then((data) => ({ data, stale: false }))
+  const disk = readLimitDisk()
+  const diskFresh = disk != null && disk.baseStamp === stamp && Date.now() - disk.at < LIMIT_FRESH_MS
+  if (diskFresh && disk) {
+    box.memory = disk
+    return Promise.resolve({ data: disk.payload, stale: false })
+  }
+  const snap = box.memory?.payload ?? disk?.payload ?? null
+  const run = beginLimitUp()
+  if (snap) return Promise.resolve({ data: snap, stale: true })
+  return run.then((data) => ({ data, stale: false }))
+}
+
+export function loadDabanLimitUpDaily(): Promise<Payload> {
+  return readDabanLimitUpDaily().then((result) => result.data)
 }

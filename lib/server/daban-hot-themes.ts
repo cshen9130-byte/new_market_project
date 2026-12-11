@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import { query, rawQuery } from "@/lib/db"
 import { shareClassFromProductName } from "@/lib/server/share-class-product"
 import {
@@ -26,39 +28,117 @@ export type DabanHotThemesPayload = {
 
 type CacheEntry = { at: number; key: string; payload: DabanHotThemesPayload }
 
-function cacheSlot(): { entry: CacheEntry | null } {
-  const g = globalThis as typeof globalThis & { __dabanHotThemesCache?: { entry: CacheEntry | null } }
-  if (!g.__dabanHotThemesCache) g.__dabanHotThemesCache = { entry: null }
+type ThemeBox = { memory: CacheEntry | null; inflight: Promise<DabanHotThemesPayload> | null }
+
+const CACHE_MS = 10 * 60 * 1000
+let schemaReady = false
+
+function themeBox(): ThemeBox {
+  const g = globalThis as typeof globalThis & { __dabanHotThemesCache?: ThemeBox }
+  if (!g.__dabanHotThemesCache || !("memory" in g.__dabanHotThemesCache)) {
+    g.__dabanHotThemesCache = { memory: null, inflight: null }
+  }
   return g.__dabanHotThemesCache
 }
 
-const CACHE_MS = 10 * 60 * 1000
+function themeCachePath(): string {
+  return path.join(process.cwd(), "data", "runtime", "daban-hot-themes.json")
+}
 
-export async function loadDabanHotThemes(): Promise<DabanHotThemesPayload> {
-  await rawQuery(`
-    CREATE TABLE IF NOT EXISTS derived_concept_index_daily (
-      trade_date  DATE NOT NULL,
-      board_name  VARCHAR(100) NOT NULL,
-      close       NUMERIC(16,4),
-      change_pct  NUMERIC(10,4),
-      source      VARCHAR(60),
-      fetched_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      PRIMARY KEY (trade_date, board_name)
-    )
-  `).catch(() => undefined)
+function readThemeDisk(): CacheEntry | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(themeCachePath(), "utf8")) as CacheEntry
+    if (!parsed?.key?.startsWith(`fund-lines|${THEME_TIER_RULE}|`) || !Array.isArray(parsed.payload?.line)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeThemeDisk(entry: CacheEntry) {
+  try {
+    const file = themeCachePath()
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const tmp = `${file}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(entry))
+    fs.renameSync(tmp, file)
+  } catch (err) {
+    console.warn("[daban-themes] cache write", err instanceof Error ? err.message : err)
+  }
+}
+
+async function stampKey(): Promise<{ key: string; conceptRows: number }> {
+  if (!schemaReady) {
+    await rawQuery(`
+      CREATE TABLE IF NOT EXISTS derived_concept_index_daily (
+        trade_date  DATE NOT NULL,
+        board_name  VARCHAR(100) NOT NULL,
+        close       NUMERIC(16,4),
+        change_pct  NUMERIC(10,4),
+        source      VARCHAR(60),
+        fetched_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (trade_date, board_name)
+      )
+    `).catch(() => undefined)
+    schemaReady = true
+  }
   const stamp = await query<{ nav_max: string | null; concept_max: string | null; concept_rows: number }>(
     `SELECT
        (SELECT max(price_date)::text FROM private_fund_nav WHERE price_date >= DATE '2024-09-01') AS nav_max,
        (SELECT max(trade_date)::text FROM derived_concept_index_daily) AS concept_max,
        (SELECT count(*)::int FROM derived_concept_index_daily) AS concept_rows`,
   ).catch(() => [{ nav_max: null, concept_max: null, concept_rows: 0 }])
-  const key = `fund-lines|${THEME_TIER_RULE}|${stamp[0]?.nav_max ?? ""}|${stamp[0]?.concept_max ?? ""}|${stamp[0]?.concept_rows ?? 0}`
-  const slot = cacheSlot()
-  if (slot.entry && slot.entry.key === key && Date.now() - slot.entry.at < CACHE_MS) return slot.entry.payload
+  const conceptRows = stamp[0]?.concept_rows ?? 0
+  const key = `fund-lines|${THEME_TIER_RULE}|${stamp[0]?.nav_max ?? ""}|${stamp[0]?.concept_max ?? ""}|${conceptRows}`
+  return { key, conceptRows }
+}
 
-  const payload = await computeDabanHotThemes(stamp[0]?.concept_rows ?? 0)
-  slot.entry = { at: Date.now(), key, payload }
+async function refreshThemes(): Promise<DabanHotThemesPayload> {
+  const { key, conceptRows } = await stampKey()
+  const box = themeBox()
+  if (box.memory && box.memory.key === key && Date.now() - box.memory.at < CACHE_MS) return box.memory.payload
+  const disk = readThemeDisk()
+  if (disk && disk.key === key) {
+    const entry = { at: Date.now(), key, payload: disk.payload }
+    box.memory = entry
+    return disk.payload
+  }
+  const payload = await computeDabanHotThemes(conceptRows)
+  const entry = { at: Date.now(), key, payload }
+  box.memory = entry
+  writeThemeDisk(entry)
   return payload
+}
+
+function beginThemes(): Promise<DabanHotThemesPayload> {
+  const box = themeBox()
+  if (box.inflight) return box.inflight
+  const run = refreshThemes().finally(() => {
+    if (box.inflight === run) box.inflight = null
+  })
+  box.inflight = run
+  return run
+}
+
+export function readDabanHotThemes(): Promise<{ data: DabanHotThemesPayload; stale: boolean }> {
+  const box = themeBox()
+  if (box.memory && Date.now() - box.memory.at < CACHE_MS) {
+    return Promise.resolve({ data: box.memory.payload, stale: false })
+  }
+  if (box.inflight) return box.inflight.then((data) => ({ data, stale: false }))
+  const disk = readThemeDisk()
+  const fresh = disk != null && Date.now() - disk.at < CACHE_MS
+  if (fresh && disk) {
+    box.memory = disk
+    return Promise.resolve({ data: disk.payload, stale: false })
+  }
+  const run = beginThemes()
+  if (disk) return Promise.resolve({ data: disk.payload, stale: true })
+  return run.then((data) => ({ data, stale: false }))
+}
+
+export function loadDabanHotThemes(): Promise<DabanHotThemesPayload> {
+  return readDabanHotThemes().then((result) => result.data)
 }
 
 async function computeDabanHotThemes(conceptRows: number): Promise<DabanHotThemesPayload> {

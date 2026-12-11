@@ -2,8 +2,27 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import ReactECharts from "echarts-for-react"
+import { ChartCalcHelpButton } from "@/app/ma/dashboard/private-funds/[beian_hao]/valuation/ChartCalcHelpButton"
+import { fetchDabanJson } from "./daban-fetch"
 import { THEME_TIER_NOTE } from "@/lib/ma/daban-hot-themes"
 import type { DabanHotThemesPayload } from "@/lib/server/daban-hot-themes"
+
+const HOT_THEME_HELP = [
+  {
+    title: "上面的累计线",
+    paragraphs: [
+      "打板等权是周频。每一周，把当周和上一周都有净值、且两次净值相隔不超过 12 天的产品，算出各自的周收益，再取平均。当周这样的产品不足 8 只时，该周收益记 0。累计线从 1 连乘这些周收益。",
+      "全部策略改成每只产品一条线：从它第一次有净值的那周起归一为 1，缺净值的周把线断开。虚线是中证1000，从同一起点归一。",
+    ],
+  },
+  {
+    title: "下面的主线条",
+    paragraphs: [
+      "热度不是涨停家数。一个概念指数的日涨幅进入当天前 10，记一天热度；近 20 个交易日里至少 3 天热，才算一段活动。条上的数字是领涨概念指数在该段的涨幅。",
+      "绝对主线：同一产业链至少 3 个概念的热度片段互相重叠，且领涨的那条不少于 30 个交易日、涨幅不少于 25%，合成一行。次级主线：没有这组联动，但单段不少于 25 个交易日且涨幅不少于 30%。涨幅不到 30% 的脉冲不画。全样本累计为负的记成假主线。",
+    ],
+  },
+]
 
 const ABSOLUTE = "#c62828"
 const SECONDARY = "#f06292"
@@ -98,16 +117,18 @@ export function DabanHotThemesChart() {
 
   useEffect(() => {
     const ctrl = new AbortController()
-    fetch("/ma/api/private-funds/market/strategy-environment/daban-themes", { signal: ctrl.signal, cache: "no-store" })
-      .then(async (res) => {
-        const json = await res.json()
-        if (!res.ok) throw new Error(typeof json?.error === "string" ? json.error : "加载失败")
-        setData(json as DabanHotThemesPayload)
-      })
-      .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === "AbortError") return
-        setError(err instanceof Error ? err.message : "加载失败")
-      })
+    fetchDabanJson<DabanHotThemesPayload>(
+      "/ma/api/private-funds/market/strategy-environment/daban-themes",
+      ctrl.signal,
+      (json) => {
+        if (ctrl.signal.aborted) return
+        setData(json)
+        setError(null)
+      },
+    ).catch((err: unknown) => {
+      if (ctrl.signal.aborted) return
+      setError(err instanceof Error ? err.message : "加载失败")
+    })
     return () => ctrl.abort()
   }, [])
 
@@ -130,6 +151,7 @@ export function DabanHotThemesChart() {
       {data && option && (
         <div className="rounded-xl border border-border/60 bg-white p-3 shadow-sm">
           <div className="mb-2 flex items-center justify-end gap-1.5">
+            <ChartCalcHelpButton heading="热点题材" align="end" blocks={HOT_THEME_HELP} />
             <span className="text-xs text-zinc-400">曲线</span>
             <button type="button" aria-pressed={mode === "average"} onClick={() => setMode("average")} className={modeClass(mode === "average")}>
               平均线
