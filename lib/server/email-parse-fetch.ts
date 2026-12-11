@@ -1259,6 +1259,28 @@ export async function fetchEmailParseRecords(options?: {
     }
   }
 
+  // History files that stored 累计 in the 单位 column leave a hole until the
+  // dividend gap is put back. Repair those rows, then rebuild the detail cache
+  // so the product page does not keep the old gap.
+  try {
+    const { repairCopiedCumulativeEmailNav, refreshDetailCachesAfterNavRepair } = await import(
+      "@/lib/server/email-nav-copied-cumulative"
+    )
+    const touchedCodes = [...touchedByCode.values()]
+      .map((row) => row.productCode)
+      .filter(Boolean)
+    if (!light || touchedCodes.length > 0) {
+      const repaired = await repairCopiedCumulativeEmailNav(
+        light ? { productCodes: touchedCodes } : undefined,
+      )
+      if (repaired.updated > 0) {
+        await refreshDetailCachesAfterNavRepair(repaired.productCodes)
+      }
+    }
+  } catch (e) {
+    errors.push(`历史净值补洞失败: ${e instanceof Error ? e.message : String(e)}`)
+  }
+
   return {
     emailsScanned,
     emailsSkippedKnown,

@@ -3525,3 +3525,25 @@ npx tsx --test lib/server/email-nav-dividend-ratio.test.ts
 
 On 2026-10-26 the A-class 累计 stays **1.9582** and 复权 stays within 5% of the previous 复权. Rebuild this fund’s detail cache after the merge is deployed, and delete the saved `ops_nav_series_flags` row for **AVF39A**, so the list does not keep painting the old **−23%** jump. The parent **SAVF39** series is unchanged.
 
+---
+
+## What Was Fixed (宏锡量化CTA7号 — SN3221, history file copied 累计 into 单位)
+
+### The Problem
+
+The return chart had four one-day needles (2020-09-04, 2020-10-09, 2021-05-14, 2021-06-04). 成立以来最大回撤 **−41.14%** was the drop from the fake 2021-05-14 peak back to the real September level.
+
+The daily platform row on 2020-09-04 is unit **1.2076**, cum **1.6813**, adj **1.8068**. The weekly 【历史净值】 email stores **1.6813** in 单位, 累计, and 复权. A down week of more than 1% misses `emailNavLooksLikeCumulativeNotUnit` (band starts at 0.99× the previous 累计). The merge then treated 1.6813 as a new unit and rechained 复权 to **2.5156**. Monday's real row reversed it. The same copy-and-rechain produced the other three needles. `sanitizeVShapeNavOutliers` kept them because 单位, 累计, and 复权 all moved together.
+
+### The Correct Fix Applied
+
+`emailCopiesPlatformCumulative` in `mergeNavSeriesWithEmail` leaves the platform row in place when an untrusted email has no distinct 累计 and that number is already this date's platform 累计, while the platform unit still carries the dividend gap. A trusted file upload is unchanged. A real email with a different 单位 and 累计 still overlays.
+
+### Verified
+
+```bash
+npx tsx --test lib/server/email-nav-cumulative-copy.test.ts
+```
+
+After the merge, those four dates keep the platform 复权 (about 1.81, 1.80, 2.33, 2.17). Refresh this fund's detail cache so the chart does not keep the old series.
+

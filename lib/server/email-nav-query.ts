@@ -2400,9 +2400,47 @@ function clampSanityNavRows(rows: LegacyNavRow[]): LegacyNavRow[] {
 }
 
 /**
- * Email parsers sometimes store 累计净值 in the unit NAV field (common on ex-dividend dates).
- * Detect when email "unit" tracks cumulative continuation instead of unit NAV.
+ * History workbooks sometimes store 累计净值 in 单位, 累计, and 复权.
+ * SN3221 宏锡量化CTA7号 2026-06-05 is stored as 2.4871 / 2.4871. The real row is
+ * 单位 1.2049 and 累计 2.4871 (the same cash-dividend gap as 2026-05-29).
+ * The return-index filter then deletes June–August and leaves a hole before
+ * the September mail, which already has a separate 单位.
+ *
+ * When this value sits on the previous 累计, recover 单位 by keeping that gap.
+ * A print that is already near 单位, or that is not near 累计, is left alone.
  */
+export function unitFromCopiedCumulative(
+  prev: LegacyNavRow | null,
+  emailNav: number,
+  emailCum: number | null,
+): number | null {
+  if (!prev) return null
+  if (!Number.isFinite(emailNav) || emailNav <= 0) return null
+  if (emailCum != null && hasDistinctCumulative(emailNav, emailCum)) return null
+
+  const prevUnit = parseOptionalNav(prev.nav)
+  const prevCum = parseOptionalNav(prev.cum_nav_withdrawal) ?? parseOptionalNav(prev.cumulative_nav)
+  if (prevUnit == null || prevUnit <= 0 || prevCum == null || prevCum <= 0) return null
+  if (!hasDividendOffset(prevUnit, prevCum)) return null
+  // Above 4× is a wrong column (文艺复兴6号 sits near 16×), not a dividend gap to copy.
+  if (prevCum / prevUnit > 4) return null
+
+  const distCum = Math.abs(emailNav / prevCum - 1)
+  const distUnit = Math.abs(emailNav / prevUnit - 1)
+  // A quiet unit print, or a number that is not the continuing 累计, is not this case.
+  if (distUnit <= 0.15) return null
+  if (distCum > 0.2 || distCum >= distUnit) return null
+
+  const inferred = +(emailNav - (prevCum - prevUnit)).toFixed(6)
+  if (!isReasonableNav(inferred) || inferred >= emailNav - 0.01) return null
+
+  // A large move versus the anchor is a different regime (a split, or 累计 from
+  // before this dividend). Week-to-week fill still chains in the merge, where
+  // each step uses the previous kept row.
+  if (Math.abs(inferred / prevUnit - 1) > 0.25) return null
+  return inferred
+}
+
 function emailNavLooksLikeCumulativeNotUnit(
   prev: LegacyNavRow | null,
   emailNav: number,
@@ -3681,6 +3719,35 @@ function restoreTrustedFileNavColumns(
   })
 }
 
+/**
+ * A history workbook sometimes writes 累计净值 into 单位, 累计, and 复权.
+ * SN3221 宏锡量化CTA7号 2020-09-04 is 1.6813 in every email column, while the
+ * daily platform row is unit 1.2076, cum 1.6813, adj 1.8068.
+ *
+ * That copy matches this date's platform 累计. A down week of more than 1%
+ * misses emailNavLooksLikeCumulativeNotUnit, so the merge used to replace the
+ * unit and rechain a one-day spike that the next session reversed.
+ * Keep the platform row. A manual upload (trust_file_nav) is not this case.
+ */
+function emailCopiesPlatformCumulative(
+  existing: LegacyNavRow,
+  emailNav: number,
+  emailCum: number | null,
+): boolean {
+  if (emailCum == null || hasDistinctCumulative(emailNav, emailCum)) return false
+  const existingUnit = parseOptionalNav(existing.nav)
+  const existingCum = parseOptionalNav(existing.cum_nav_withdrawal)
+  if (
+    existingUnit == null || existingCum == null
+    || existingUnit <= 0 || existingCum <= 0
+    || !isReasonableNav(existingUnit) || !isReasonableNav(existingCum)
+  ) return false
+  if (!hasDividendOffset(existingUnit, existingCum)) return false
+  if (Math.abs(emailNav - existingCum) / existingCum > 0.001) return false
+  if (Math.abs(emailNav - existingUnit) / existingUnit <= 0.02) return false
+  return true
+}
+
 /** Email NAV wins on overlapping dates; chain cumulative NAV to stay consistent with legacy series. */
 export function mergeNavSeriesWithEmail(
   legacyRows: LegacyNavRow[],
@@ -3727,11 +3794,31 @@ export function mergeNavSeriesWithEmail(
       ? emailCum != null && isReasonableNav(emailCum)
       : isUsableEmailCumulativeNav(unitNav, emailCum, fundContext)
     const existing = byDate.get(row.price_date)
+    if (
+      existing
+      && !row.trust_file_nav
+      && emailCopiesPlatformCumulative(existing, unitNav, emailCum)
+    ) {
+      continue
+    }
+    const anchorDate = [...byDate.keys()]
+      .filter((d) => d.slice(0, 10) < row.price_date.slice(0, 10))
+      .sort()
+      .at(-1)
+    const anchorRow = anchorDate ? byDate.get(anchorDate) ?? null : null
+    // Missing dates only. An overlapping platform row keeps its own 单位
+    // (emailCopiesPlatformCumulative above, or the cumOnlyEmail branch).
+    const recoveredUnit =
+      !existing && !row.trust_file_nav
+        ? unitFromCopiedCumulative(anchorRow, unitNav, emailCum)
+        : null
     const prevDate = sortedLegacyDates.filter((d) => d < row.price_date).at(-1)
-      ?? Array.from(byDate.keys()).filter((d) => d < row.price_date).sort().at(-1)
+      ?? anchorDate
     const prevRow = prevDate ? byDate.get(prevDate) ?? null : null
-    const cumOnlyEmail = emailNavLooksLikeCumulativeNotUnit(prevRow, unitNav, emailCum)
-    const resolvedUnitNav = cumOnlyEmail && existing ? parseOptionalNav(existing.nav) ?? unitNav : unitNav
+    const cumOnlyEmail =
+      emailNavLooksLikeCumulativeNotUnit(prevRow, unitNav, emailCum) || recoveredUnit != null
+    const resolvedUnitNav = recoveredUnit
+      ?? (cumOnlyEmail && existing ? parseOptionalNav(existing.nav) ?? unitNav : unitNav)
     const resolvedCum = hasEmailCum && emailCum != null
       ? emailCum
       : cumOnlyEmail
