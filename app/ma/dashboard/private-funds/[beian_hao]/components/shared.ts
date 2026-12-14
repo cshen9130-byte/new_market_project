@@ -1,5 +1,5 @@
 import type { FundNavMetrics, MetricKey } from "@/lib/fund-nav-metrics"
-import { countChinaTradingDaysInclusive, filterWeekendNavRows, isWeekendIsoDate } from "@/lib/nav-trading-day"
+import { filterWeekendNavRows, isWeekendIsoDate, sinceInceptionTradingDays } from "@/lib/nav-trading-day"
 
 export const RED   = "rgb(239,68,68)"
 export const GREEN = "rgb(34,197,94)"
@@ -65,6 +65,7 @@ const HEADLINE_RISK_PPY: Record<HeadlineRiskFrequency, number> = {
 export function computeHeadlineRiskMetrics(
   rows: NavRow[],
   freq: HeadlineRiskFrequency,
+  inceptionDate?: string | null,
 ): { max_drawdown: string | null; sharpe: string | null } {
   const sampled = filterNavRowsByFrequency(rows, freq)
   const values: number[] = []
@@ -86,7 +87,7 @@ export function computeHeadlineRiskMetrics(
     if (i > 0 && values[i - 1] > 0) rets.push(values[i] / values[i - 1] - 1)
   }
 
-  const nTd = Math.max(1, countChinaTradingDaysInclusive(dates[0], dates[dates.length - 1]))
+  const nTd = Math.max(1, sinceInceptionTradingDays(dates[0], dates[dates.length - 1], inceptionDate))
   const annRet = Math.pow(values[values.length - 1] / values[0], 252 / nTd) - 1
 
   let sharpe: string | null = null

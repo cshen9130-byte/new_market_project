@@ -926,8 +926,10 @@ export async function buildFofWeeklyNavCsv(
   // Same tip as the fund detail page (platform/email merge + valuation/FOF extend).
   // Raw loadMergedFundNavRows alone can freeze behind the detail tip (e.g. SGM223).
   const { loadDetailNavSeriesFast } = await import("@/lib/server/fund-detail-fast-path")
+  const { collapseSeriesIfFof99Weekly } = await import("@/lib/server/fof99-weekly-nav")
   const legacyRows = await loadDetailNavSeriesFast({ beian_hao, product_name, short_name })
-  return buildNavRowsWithBenchmark(legacyRowsToNavCsvInput(legacyRows), benchmarkKey)
+  const shown = await collapseSeriesIfFof99Weekly(beian_hao, legacyRows)
+  return buildNavRowsWithBenchmark(legacyRowsToNavCsvInput(shown.rows), benchmarkKey)
 }
 
 export async function resolveFofWeeklyProductNavRange(

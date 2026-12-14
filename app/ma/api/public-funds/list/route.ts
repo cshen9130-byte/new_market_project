@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { query } from "@/lib/db"
+import { searchListedPublicFunds, type ListedPublicFundRow } from "@/lib/server/listed-public-fund"
 import { loadPublicEnhancedMetricPatches } from "@/lib/server/public-enhanced-index-fund"
 
 export const runtime = "nodejs"
@@ -89,23 +90,36 @@ export async function GET(req: Request) {
       cutoffDate,
     )
 
+    const enhanced = rows.map((row) => {
+      const metric = metrics.get(row.fund_code)
+      return {
+        fund_code: row.fund_code,
+        fund_name: row.fund_name,
+        fund_company: row.fund_company,
+        latest_nav_date: metric?.latest_nav_date ?? row.latest_nav_date,
+        ret_ytd: metric?.ret_ytd ?? null,
+        ret_ann_since_inception: metric?.ret_ann_since_inception ?? null,
+        inception_date: row.inception_date,
+      }
+    })
+
+    const bare = (code: string) => code.trim().toUpperCase().replace(/\.(?:SH|SZ|OF)$/i, "")
+    const seen = new Set(enhanced.map((row) => bare(row.fund_code)))
+    const keywordIsEtf = /^\d{6}(?:\.(?:SH|SZ|OF))?$/i.test(keyword)
+    let listed: ListedPublicFundRow[] = []
+    if (total === 0 || (keywordIsEtf && !seen.has(bare(keyword)))) {
+      listed = await searchListedPublicFunds(keyword, cutoffDate)
+    }
+    const extra = listed.filter((row) => !seen.has(bare(row.fund_code)))
+    const data = total === 0 ? extra : [...extra.filter((row) => bare(row.fund_code) === bare(keyword)), ...enhanced]
+    const mergedTotal = total === 0 ? data.length : total + (data.length - enhanced.length)
+
     return NextResponse.json({
-      data: rows.map((row) => {
-        const metric = metrics.get(row.fund_code)
-        return {
-          fund_code: row.fund_code,
-          fund_name: row.fund_name,
-          fund_company: row.fund_company,
-          latest_nav_date: metric?.latest_nav_date ?? row.latest_nav_date,
-          ret_ytd: metric?.ret_ytd ?? null,
-          ret_ann_since_inception: metric?.ret_ann_since_inception ?? null,
-          inception_date: row.inception_date,
-        }
-      }),
-      total,
+      data,
+      total: mergedTotal,
       page,
       pageSize,
-      totalPages,
+      totalPages: mergedTotal === 0 ? 0 : Math.max(1, Math.ceil(mergedTotal / pageSize)),
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)

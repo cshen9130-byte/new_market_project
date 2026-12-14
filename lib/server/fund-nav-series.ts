@@ -428,8 +428,10 @@ export async function loadFundNavSeries(
   // 荣熙恒盈2号A类 stopped at 2026-07-01 in 基金对比 while the product page
   // already showed 2026-09-04.
   const { loadDetailNavSeriesFast } = await import("@/lib/server/fund-detail-fast-path")
+  const { collapseSeriesIfFof99Weekly } = await import("@/lib/server/fof99-weekly-nav")
   const merged = await loadDetailNavSeriesFast({ beian_hao, product_name, short_name })
-  const rows = filterRowsByDate(merged, opts)
+  const shown = await collapseSeriesIfFof99Weekly(beian_hao, merged)
+  const rows = filterRowsByDate(shown.rows, opts)
   return rows.flatMap((row) => {
     const level = pickNavLevel(row)
     if (level == null) return []

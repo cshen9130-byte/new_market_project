@@ -52,6 +52,24 @@ export function filterWeekendNavRows<T extends { price_date: string }>(rows: T[]
 const CN_STATUTORY_HOLIDAY_DATES = new Set(cnStatutoryHolidayDates as string[])
 
 /**
+ * Trading days for 成立以来年化 / 夏普.
+ * The return still runs from the first stored NAV, but the year-fraction starts
+ * at 成立日 when that day is earlier. A series that opens weeks after setup
+ * must not be annualized as if the whole gain happened in that short stub.
+ */
+export function sinceInceptionTradingDays(
+  firstNavDate: string,
+  lastNavDate: string,
+  inceptionDate?: string | null,
+): number {
+  const first = String(firstNavDate ?? "").slice(0, 10)
+  const last = String(lastNavDate ?? "").slice(0, 10)
+  const inception = String(inceptionDate ?? "").slice(0, 10)
+  const start = /^\d{4}-\d{2}-\d{2}$/.test(inception) && inception < first ? inception : first
+  return countChinaTradingDaysInclusive(start, last)
+}
+
+/**
  * Inclusive A-share trading-day count between two YYYY-MM-DD dates.
  * Weekends and State Council 放假/调休 rest days (from cn-statutory-holiday-dates) are skipped.
  * Client-safe (no date-holidays). Aligns with product 运作天数 for typical spans.

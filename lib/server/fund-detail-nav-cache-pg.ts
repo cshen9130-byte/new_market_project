@@ -300,9 +300,12 @@ export async function persistDetailNavSeries(opts: {
   nav_data_source?: "team" | "platform" | null
   /** When true, skip FOF list tip write-through (caller updates FOF cache itself). */
   skipFofListTip?: boolean
+  /** When true, only store the series. The caller syncs list tips itself. */
+  skipListTips?: boolean
 }): Promise<void> {
   try {
     await upsertDetailNavCache(opts)
+    if (opts.skipListTips) return
     if (!opts.skipFofListTip) {
       await syncFofListTipFromDetailSeries(opts)
     }

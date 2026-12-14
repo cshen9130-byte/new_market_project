@@ -36,6 +36,26 @@ function std(values: number[]) {
   return Math.sqrt(values.reduce((sum, v) => sum + (v - m) ** 2, 0) / (values.length - 1))
 }
 
+/** Match the product page: daily gaps use 252, weekly gaps use 52. */
+export function periodsPerYearFromPoints(points: ReturnCurvePoint[]): number {
+  const gaps: number[] = []
+  for (let i = 1; i < points.length; i++) {
+    const prev = new Date(points[i - 1].d).getTime()
+    const curr = new Date(points[i].d).getTime()
+    if (Number.isFinite(prev) && Number.isFinite(curr) && curr > prev) {
+      gaps.push((curr - prev) / 86_400_000)
+    }
+  }
+  if (gaps.length === 0) return 252
+  gaps.sort((a, b) => a - b)
+  const medGap = gaps[Math.floor(gaps.length / 2)] || 1
+  if (medGap <= 2) return 252
+  if (medGap <= 10) return 52
+  if (medGap <= 20) return 26
+  if (medGap <= 45) return 12
+  return 4
+}
+
 function periodicReturns(points: ReturnCurvePoint[]): number[] {
   const rets: number[] = []
   for (let i = 1; i < points.length; i++) {
@@ -106,13 +126,14 @@ export function computeCompareMetrics(points: ReturnCurvePoint[]): CompareMetric
   const periodReturn = points.at(-1)!.v
   const totalRet = periodReturn / 100
   const annReturn = (Math.pow(1 + totalRet, 365 / days) - 1) * 100
-  const annVol = std(rets) * Math.sqrt(252) * 100
+  const periodsPerYear = periodsPerYearFromPoints(points)
+  const annVol = std(rets) * Math.sqrt(periodsPerYear) * 100
   const downside = rets.filter((r) => r < 0)
-  const downsideRisk = downside.length > 0 ? std(downside) * Math.sqrt(252) * 100 : 0
+  const downsideRisk = downside.length > 0 ? std(downside) * Math.sqrt(periodsPerYear) * 100 : 0
   const sharpe = annVol > 0 ? annReturn / annVol : null
   const { maxDrawdown, recoveryDays, longestNoNewHigh } = maxDrawdownStats(points)
   const calmar = maxDrawdown && maxDrawdown > 0 ? annReturn / maxDrawdown : null
-  const downsideDev = downside.length > 0 ? std(downside) * Math.sqrt(252) * 100 : null
+  const downsideDev = downside.length > 0 ? std(downside) * Math.sqrt(periodsPerYear) * 100 : null
   const sortino = downsideDev && downsideDev > 0 ? annReturn / downsideDev : null
 
   return {

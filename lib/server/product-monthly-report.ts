@@ -9,6 +9,7 @@ import { VOLATILITY_SECTIONS, type VolatilitySection } from "@/lib/client/produc
 import { findCustomFundByName, getCustomFundByCode } from "@/lib/server/custom-funds"
 import { listCustomFundNavRows } from "@/lib/server/custom-fund-nav"
 import { loadMergedFundNavRows, resolveFundNames } from "@/lib/server/fund-nav-series"
+import { collapseSeriesIfFof99Weekly } from "@/lib/server/fof99-weekly-nav"
 import { resolveProductBeianHao } from "@/lib/server/fof-weekly-report"
 
 const execFileAsync = promisify(execFile)
@@ -244,7 +245,8 @@ async function loadProductNavRows(beian_hao: string, product_name: string): Prom
 
   const names = await resolveFundNames(beian_hao, product_name)
   const legacyRows = await loadMergedFundNavRows(beian_hao, names.product_name, names.short_name)
-  return legacyRows.map((row) => ({
+  const shown = await collapseSeriesIfFof99Weekly(beian_hao, legacyRows)
+  return shown.rows.map((row) => ({
     date: row.price_date.slice(0, 10),
     unit: row.nav,
     cum: row.cum_nav_withdrawal || row.cumulative_nav || row.nav,

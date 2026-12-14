@@ -774,17 +774,26 @@ async function loadPublishedNavSeries(beianHao: string): Promise<PublishedNavRow
     && cacheBeian === beianHao.trim().toUpperCase()
     && isDetailNavCacheFresh(cached, null, infoTip)
   ) {
-    return cached.nav_series
+    return presentPublishedNav(beianHao, cached.nav_series)
   }
 
   const { resolveFundNames } = await import("@/lib/server/fund-nav-series")
   const { loadDetailNavSeriesFast } = await import("@/lib/server/fund-detail-fast-path")
   const names = await resolveFundNames(beianHao)
-  return loadDetailNavSeriesFast({
-    beian_hao: beianHao,
-    product_name: names.product_name,
-    short_name: names.short_name,
-  })
+  return presentPublishedNav(
+    beianHao,
+    await loadDetailNavSeriesFast({
+      beian_hao: beianHao,
+      product_name: names.product_name,
+      short_name: names.short_name,
+    }),
+  )
+}
+
+async function presentPublishedNav(beianHao: string, rows: PublishedNavRow[]): Promise<PublishedNavRow[]> {
+  const { collapseSeriesIfFof99Weekly } = await import("@/lib/server/fof99-weekly-nav")
+  const shown = await collapseSeriesIfFof99Weekly(beianHao, rows)
+  return shown.rows
 }
 
 function publishedRowsToPoints(rows: PublishedNavRow[], regCode?: string): FundPricePoint[] {

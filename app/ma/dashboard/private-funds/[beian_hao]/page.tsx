@@ -284,6 +284,8 @@ interface DetailData {
   nav_series: NavRow[]
   metrics:    Metrics
   nav_data_source?: "team" | "platform"
+  /** Set when the latest source is fof99, so the series is weekly. */
+  nav_cadence?: "周频" | null
 }
 
 /** Sentinel select values — not real benchmark codes. */
@@ -1108,25 +1110,40 @@ export default function PrivateFundDetailPage() {
   const [excessByDivision, setExcessByDivision] = useState(false)
   const [intervalExcess, setIntervalExcess] = useState(false)
   const [headlineRiskFreq, setHeadlineRiskFreq] = useState<HeadlineRiskFrequency>("日频")
+  const weeklyCadence = data?.nav_cadence === "周频"
 
   // Restore a saved 净值类型 after mount (SSR stays on 复权净值 to avoid hydration mismatch).
   useEffect(() => {
     setFilterNavType(readPreferredNavType())
   }, [])
 
+  // fof99's latest source is a weekly series. Open that product on 周频.
+  useEffect(() => {
+    if (weeklyCadence) {
+      setFilterFreq("周频")
+      setAppliedFreq("周频")
+      setHeadlineRiskFreq("周频")
+      return
+    }
+    setFilterFreq((prev) => (prev === "周频" ? "全部" : prev))
+    setAppliedFreq((prev) => (prev === "周频" ? "全部" : prev))
+  }, [beian_hao, weeklyCadence])
+
   // When 净值频率 is applied as 日/周/月, drive header DD/Sharpe from the same series.
   useEffect(() => {
-    if (appliedFreq === "日频" || appliedFreq === "周频" || appliedFreq === "月频") {
-      setHeadlineRiskFreq(appliedFreq)
-    } else if (appliedFreq === "全部") {
+    if (appliedFreq === "月频") {
+      setHeadlineRiskFreq("月频")
+    } else if (appliedFreq === "周频" || weeklyCadence) {
+      setHeadlineRiskFreq("周频")
+    } else if (appliedFreq === "日频" || appliedFreq === "全部") {
       setHeadlineRiskFreq("日频")
     }
-  }, [appliedFreq])
+  }, [appliedFreq, weeklyCadence])
 
   const headlineRisk = useMemo(() => {
     const series = data?.nav_series
     if (series && series.length >= 2) {
-      return computeHeadlineRiskMetrics(series, headlineRiskFreq)
+      return computeHeadlineRiskMetrics(series, headlineRiskFreq, data?.info.inception_date)
     }
     if (headlineRiskFreq === "日频") {
       return {
@@ -1137,6 +1154,7 @@ export default function PrivateFundDetailPage() {
     return { max_drawdown: null, sharpe: null }
   }, [
     data?.nav_series,
+    data?.info.inception_date,
     data?.metrics.max_drawdown,
     data?.metrics.sharpe_since_inception,
     headlineRiskFreq,
@@ -1285,9 +1303,12 @@ export default function PrivateFundDetailPage() {
     const nextFreq = filterFreq as NavFrequencyFilter
     setAppliedFreq(nextFreq)
     // Keep header risk口径 on the same frequency as 净值频率 (日/周/月).
-    if (nextFreq === "日频" || nextFreq === "周频" || nextFreq === "月频") {
-      setHeadlineRiskFreq(nextFreq)
-    } else if (nextFreq === "全部") {
+    // A fof99-latest series has no daily points, so 全部 and 日频 still use 周频.
+    if (nextFreq === "月频") {
+      setHeadlineRiskFreq("月频")
+    } else if (nextFreq === "周频" || weeklyCadence) {
+      setHeadlineRiskFreq("周频")
+    } else {
       setHeadlineRiskFreq("日频")
     }
     setAppliedBench(filterBench)
@@ -1311,12 +1332,12 @@ export default function PrivateFundDetailPage() {
     setFilterFrom(range.from)
     setFilterTo(range.to)
     setFilterNavType(DEFAULT_NAV_TYPE)
-    setFilterFreq("全部")
+    setFilterFreq(weeklyCadence ? "周频" : "全部")
     setFilterBench(benchmarkKey)
     setAppliedFrom("")
     setAppliedTo("")
-    setAppliedFreq("全部")
-    setHeadlineRiskFreq("日频")
+    setAppliedFreq(weeklyCadence ? "周频" : "全部")
+    setHeadlineRiskFreq(weeklyCadence ? "周频" : "日频")
     setAppliedBench(benchmarkKey)
   }
 
@@ -1583,6 +1604,18 @@ export default function PrivateFundDetailPage() {
 
   // ─── Period statistics ────────────────────────────────────────────────────
   const periodStats = useMemo(() => {
+    const inception = data?.info.inception_date?.slice(0, 10) ?? ""
+    const seriesStart = data?.nav_series?.[0]?.price_date?.slice(0, 10) ?? ""
+    const from = activeFrom || filteredNavRows[0]?.price_date || ""
+    // 成立以来年化 counts back to 成立日 when the stored series opens later.
+    const annStart =
+      filterPeriod === "成立以来" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(inception) &&
+      seriesStart &&
+      inception < seriesStart &&
+      from <= seriesStart
+        ? inception
+        : from
     return computePeriodStats(
       filteredNavRows,
       filterNavType,
@@ -1591,11 +1624,11 @@ export default function PrivateFundDetailPage() {
       excessByDivision,
       // Prefer filter/operation start so 运作以来 n matches 运作天数 (not first NAV only).
       {
-        startDate: activeFrom || filteredNavRows[0]?.price_date,
+        startDate: annStart,
         endDate: filteredNavRows[filteredNavRows.length - 1]?.price_date,
       },
     )
-  }, [filteredNavRows, benchmarkData, filterNavType, appliedBench, excessByDivision, activeFrom])
+  }, [filteredNavRows, benchmarkData, filterNavType, appliedBench, excessByDivision, activeFrom, filterPeriod, data?.info.inception_date, data?.nav_series])
 
   const yDomain = useMemo(() => {
     if (!activeChartData.length) return ["auto", "auto"] as [string, string]

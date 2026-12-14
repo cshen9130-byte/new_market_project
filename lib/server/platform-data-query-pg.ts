@@ -440,7 +440,7 @@ function readStoredAnomaly(value: unknown): NavAnomalyHit | null {
 }
 
 /** Bump when the cadence rule or the chart's source tables change so saved labels recompute. */
-export const NAV_FREQUENCY_RULE = "chart_or_platform_v3"
+export const NAV_FREQUENCY_RULE = "chart_or_platform_v4"
 
 const NAV_FREQUENCY_SQL = `
   CREATE TABLE IF NOT EXISTS ops_nav_frequency (

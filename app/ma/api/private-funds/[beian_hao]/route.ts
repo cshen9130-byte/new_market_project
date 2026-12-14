@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server"
 import { query } from "@/lib/db"
-import { isWeekendIsoDate } from "@/lib/nav-trading-day"
+import { isWeekendIsoDate, sinceInceptionTradingDays } from "@/lib/nav-trading-day"
 import { getCustomFundByCode, tryGetCustomFundPrivateDetail } from "@/lib/server/custom-funds"
 import { publicEnhancedIndexDetailResponse } from "@/lib/server/public-enhanced-index-fund"
 import { ensureCustomFundNavFresh } from "@/lib/server/custom-fund-nav-daily-refresh"
 import { isChinaTradingDay, countChinaTradingDaysInclusive } from "@/lib/server/china-trading-calendar"
 import { recomputeNavPriceChanges, type LegacyNavRow } from "@/lib/server/email-nav-query"
+import { collapseSeriesIfFof99Weekly } from "@/lib/server/fof99-weekly-nav"
 import { clipRowsOnOrAfterInception } from "@/lib/server/nav-anomaly"
 import { lookupProductInceptionDate } from "@/lib/server/team-data-query-pg"
 import { lookupFundInfoFallback } from "@/lib/server/fof-underlying-query"
@@ -49,7 +50,7 @@ export const dynamic = "force-dynamic"
 // Annualize when there is at least one trading day in the NAV span.
 const MIN_TRADING_DAYS_FOR_ANNUALIZATION = 1
 
-function performanceFromSeries(nav_series: LegacyNavRow[]) {
+function performanceFromSeries(nav_series: LegacyNavRow[], inceptionDate?: string | null) {
   const first = nav_series[0]
   const latest = nav_series[nav_series.length - 1]
   const latestReinvestedNav = latest ? parseFloat(latest.cumulative_nav) : null
@@ -58,10 +59,13 @@ function performanceFromSeries(nav_series: LegacyNavRow[]) {
     latestReinvestedNav !== null && firstReinvestedNav !== null && firstReinvestedNav > 0
       ? latestReinvestedNav / firstReinvestedNav - 1
       : null
+  const firstDate = first ? String(first.price_date).slice(0, 10) : ""
+  const lastDate = latest ? String(latest.price_date).slice(0, 10) : ""
+  // Vol uses the dates we actually have. 成立以来年化 uses 成立日 when the series starts later.
+  const observedDays =
+    first && latest ? countChinaTradingDaysInclusive(firstDate, lastDate) : 0
   const tradingDaysN =
-    first && latest
-      ? countChinaTradingDaysInclusive(String(first.price_date).slice(0, 10), String(latest.price_date).slice(0, 10))
-      : 0
+    first && latest ? sinceInceptionTradingDays(firstDate, lastDate, inceptionDate) : 0
   const ann_ret =
     ret_since_inception !== null && tradingDaysN >= MIN_TRADING_DAYS_FOR_ANNUALIZATION
       ? Math.pow(1 + ret_since_inception, 252 / tradingDaysN) - 1
@@ -92,9 +96,9 @@ function performanceFromSeries(nav_series: LegacyNavRow[]) {
   }
 
   let sharpe_since_inception: string | null = null
-  if (ann_ret !== null && dailyReturns.length > 1 && tradingDaysN >= MIN_TRADING_DAYS_FOR_ANNUALIZATION) {
+  if (ann_ret !== null && dailyReturns.length > 1 && observedDays >= MIN_TRADING_DAYS_FOR_ANNUALIZATION) {
     // Vol still uses sqrt(ppy) from observation density (~252 for daily trading-day series).
-    const recordsPerYear = dailyReturns.length / (tradingDaysN / 252)
+    const recordsPerYear = dailyReturns.length / (observedDays / 252)
     const mean = dailyReturns.reduce((s, r) => s + r, 0) / dailyReturns.length
     const variance = dailyReturns.reduce((s, r) => s + (r - mean) ** 2, 0) / dailyReturns.length
     const annVol = Math.sqrt(variance) * Math.sqrt(recordsPerYear)
@@ -219,7 +223,29 @@ function alignDetailSeriesToInception<T extends {
   return {
     ...body,
     nav_series: clipped,
-    metrics: { ...body.metrics, ...performanceFromSeries(clipped) },
+    metrics: { ...body.metrics, ...performanceFromSeries(clipped, body.info?.inception_date) },
+  }
+}
+
+/** Serve a weekly series when fof99 is the latest source. The stored cache stays complete. */
+async function presentFof99WeeklyDetail<T extends {
+  nav_series?: LegacyNavRow[]
+  info?: { inception_date?: string | null } | null
+  metrics?: Partial<ReturnType<typeof performanceFromSeries>> | null
+  nav_cadence?: "周频" | null
+}>(beian: string, body: T): Promise<T> {
+  const series = Array.isArray(body.nav_series) ? body.nav_series : []
+  const code = beian.trim()
+  if (!code || series.length < 2) return { ...body, nav_cadence: null }
+  const shown = await collapseSeriesIfFof99Weekly(code, series)
+  if (!shown.weekly) return { ...body, nav_cadence: null }
+  const nav_series = sanitizeDetailNavSeries(shown.rows)
+  const perf = performanceFromSeries(nav_series, body.info?.inception_date)
+  return {
+    ...body,
+    nav_series,
+    nav_cadence: "周频",
+    metrics: body.metrics ? { ...body.metrics, ...perf } : perf,
   }
 }
 
@@ -419,8 +445,8 @@ export async function GET(
             : payload.nav_series,
           inceptionDate,
         ))
-        const headerPerf = headerSeries.length >= 2 ? performanceFromSeries(headerSeries) : null
-        return NextResponse.json({
+        const headerPerf = headerSeries.length >= 2 ? performanceFromSeries(headerSeries, inceptionDate) : null
+        const headerBody = {
           ...payload,
           nav_series: headerSeries,
           info: {
@@ -431,7 +457,10 @@ export async function GET(
             working_state: workingState,
           },
           metrics: headerPerf ? { ...payload.metrics, ...headerPerf } : payload.metrics,
-        })
+        }
+        return NextResponse.json(
+          await presentFof99WeeklyDetail(payload.info.beian_hao || rawId, headerBody),
+        )
       }
       return NextResponse.json({ error: "Header cache miss", partial: true }, { status: 404 })
     }
@@ -506,9 +535,13 @@ export async function GET(
               ?? null,
           },
         }
-        return NextResponse.json(alignDetailSeriesToInception(response))
+        return NextResponse.json(
+          await presentFof99WeeklyDetail(cacheKey, alignDetailSeriesToInception(response)),
+        )
       }
-      return NextResponse.json(alignDetailSeriesToInception(body))
+      return NextResponse.json(
+        await presentFof99WeeklyDetail(cacheKey, alignDetailSeriesToInception(body)),
+      )
     }
 
     const infoRows = await query<InfoRow>(
@@ -785,26 +818,27 @@ export async function GET(
     // Parent history shown on an empty A/B/C page must not be written back as
     // that share's own cache or list tip (TE102B has no series of its own).
     const borrowedFamilyNav = seriesBorrowedFromShareClassFamily(navSeriesRaw)
+    const shownForTips = await collapseSeriesIfFof99Weekly(routeBeianHao, nav_series)
+    const tipSeries = shownForTips.weekly
+      ? sanitizeDetailNavSeries(shownForTips.rows)
+      : nav_series
 
     if (navSeriesRaw.length > 0 && !borrowedFamilyNav) {
       if (!pgCacheHit) {
-        // Write-through so the next open is instant (same merge result).
-        // Also advances FOF / 跟踪产品 list tips to match this page.
+        // Cache keeps every point. List 涨跌幅 follows the series this page shows.
         void persistDetailNavSeries({
           beian_hao: routeBeianHao,
           product_name: productName,
           short_name: shortName || null,
           nav_series,
-        })
-      } else {
-        // Detail cache hit — still write-through list tips. FOF/managed
-        // listHeader may already match while 跟踪产品 tip still lags.
-        void syncListTipsFromDetailSeries({
-          beian_hao: routeBeianHao,
-          product_name: productName,
-          nav_series,
+          skipListTips: true,
         })
       }
+      void syncListTipsFromDetailSeries({
+        beian_hao: routeBeianHao,
+        product_name: productName,
+        nav_series: tipSeries,
+      })
     }
 
     const type6Strategy = type6StrategyRows[0]
@@ -839,7 +873,7 @@ export async function GET(
     const nav_data_source: "team" | "platform" =
       managedOverride || hasSeed || teamManualPoints.length > 0 ? "team" : "platform"
 
-    const perf = performanceFromSeries(nav_series)
+    const perf = performanceFromSeries(nav_series, inceptionForSeries)
 
     const body = {
       partial: false,
@@ -883,7 +917,7 @@ export async function GET(
       rememberDetailResponseMemoryCache(routeBeianHao, safeBody)
     }
 
-    return NextResponse.json(safeBody)
+    return NextResponse.json(await presentFof99WeeklyDetail(routeBeianHao, safeBody))
   } catch (err) {
     console.error("[private-funds/detail]", err)
     const message = err instanceof Error ? err.message : String(err)

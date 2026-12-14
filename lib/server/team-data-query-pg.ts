@@ -44,6 +44,7 @@ import {
 import { analyzeInteriorNavGap, hasInteriorNavGap } from "@/lib/server/nav-interior-gap"
 import { diagnoseInteriorNavGap, type NavGapDiagnosis } from "@/lib/server/nav-gap-cause"
 import { NAV_FREQUENCY_OPTIONS, classifyNavFrequency, type NavFrequencyFilter, type NavFrequencyLabel } from "@/lib/server/nav-frequency"
+import { fof99LatestSourceCodes } from "@/lib/server/fof99-weekly-nav"
 import {
   anomalyScanStart,
   chartNavLevel,
@@ -3276,6 +3277,17 @@ export async function loadNavFrequencyByFundId(
   }
   const workers = Math.min(3, batches.length)
   await Promise.all(Array.from({ length: workers }, () => worker()))
+  // fof99's latest write is a weekly series. Extra mid-week stamps must not
+  // label the product 日频 or 混合.
+  const weeklyCodes = await fof99LatestSourceCodes(
+    rows.map((row) => row.beian_hao ?? ""),
+  )
+  for (const row of rows) {
+    const code = row.beian_hao?.trim().toUpperCase() ?? ""
+    if (!code || !weeklyCodes.has(code)) continue
+    const label = out.get(row.id)
+    if (label && label !== "无净值") out.set(row.id, "周频")
+  }
   return out
 }
 

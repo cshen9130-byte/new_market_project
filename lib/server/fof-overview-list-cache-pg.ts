@@ -785,7 +785,9 @@ export async function syncFofOverviewLatestFromDetail(
             skipFofListTip: true,
           })
 
-          const tip = tipFieldsFromDetailSeries(series)
+          const { collapseSeriesIfFof99Weekly } = await import("@/lib/server/fof99-weekly-nav")
+          const shown = await collapseSeriesIfFof99Weekly(beian, series)
+          const tip = tipFieldsFromDetailSeries(shown.weekly ? shown.rows : series)
           if (!tip) return null
           return {
             product_name: p.product_name,

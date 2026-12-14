@@ -16,11 +16,14 @@ async function curlRaw(url: string, referer: string, options?: CurlOptions): Pro
   const timeoutSec = options?.timeoutSec ?? 20
   const attempts = options?.attempts ?? 3
   let last = "行情源请求失败"
+  const args = ["--http1.1", "-sS", "-m", String(timeoutSec)]
+  if (process.platform === "win32") args.push("--ssl-no-revoke")
+  args.push("-H", `User-Agent: ${UA}`, "-H", `Referer: ${referer}`, url)
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       const { stdout } = await execFileAsync(
         curlBin(),
-        ["--http1.1", "-sS", "-m", String(timeoutSec), "-H", `User-Agent: ${UA}`, "-H", `Referer: ${referer}`, url],
+        args,
         { encoding: "buffer", maxBuffer: 8 * 1024 * 1024, windowsHide: true },
       )
       return stdout as Buffer

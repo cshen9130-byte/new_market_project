@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { loadFundNavSeries, resolveFundNames } from "@/lib/server/fund-nav-series"
+import { loadListedPublicFundChartLevels } from "@/lib/server/listed-public-fund"
 import { loadPublicEnhancedChartLevels } from "@/lib/server/public-enhanced-index-fund"
 import { query } from "@/lib/db"
 import {
@@ -11,6 +12,7 @@ import {
   resolveChartPreviewNameLite,
   rowsToModeSeries,
 } from "@/lib/server/chart-preview-nav"
+import { collapseSeriesIfFof99Weekly } from "@/lib/server/fof99-weekly-nav"
 
 export const dynamic = "force-dynamic"
 
@@ -48,9 +50,14 @@ export async function GET(req: Request) {
   const mem = getChartPreviewMemoryCache(cacheKey)
   if (mem) return NextResponse.json(mem)
 
+  const asWeekly = async (rows: Array<{ price_date: string; level: number }>) =>
+    (await collapseSeriesIfFof99Weekly(beian_hao, rows)).rows
+
   const publicLevels = await loadPublicEnhancedChartLevels(beian_hao, opts)
-  if (publicLevels.length >= 2) {
-    const fund = downsampleChartPoints(rowsToModeSeries(publicLevels, mode), lite ? 96 : publicLevels.length)
+  const listedLevels = publicLevels.length >= 2 ? [] : await loadListedPublicFundChartLevels(beian_hao, opts)
+  const pricedLevels = publicLevels.length >= 2 ? publicLevels : listedLevels
+  if (pricedLevels.length >= 2) {
+    const fund = downsampleChartPoints(rowsToModeSeries(pricedLevels, mode), lite ? 96 : pricedLevels.length)
     const needBench = mode === "return"
     const bench = needBench ? await loadBenchSeries(opts, useRange, from, to, days) : []
     const body = { fund, bench, name: product_name || beian_hao, lite }
@@ -71,7 +78,7 @@ export async function GET(req: Request) {
       fundName = product_name || (await resolveChartPreviewNameLite(beian_hao))
     }
 
-    let fund = rowsToModeSeries(rows, mode)
+    let fund = rowsToModeSeries(await asWeekly(rows), mode)
     // Full merge fallback for email-only / managed-seed funds with no platform rows.
     if (fund.length < 2) {
       const names = await resolveFundNames(beian_hao, product_name)
@@ -103,7 +110,7 @@ export async function GET(req: Request) {
   // Full path (fund compare / portfolio): reuse detail cache when possible.
   const cached = await loadChartPreviewFromDetailCache(beian_hao, opts)
   let fundName = product_name || cached?.name || ""
-  let fund = cached ? rowsToModeSeries(cached.rows, mode) : []
+  let fund = cached ? rowsToModeSeries(await asWeekly(cached.rows), mode) : []
 
   if (fund.length < 2) {
     const names = await resolveFundNames(beian_hao, product_name)
