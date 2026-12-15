@@ -1,8 +1,8 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0.0",
-  "notes": "",
+  "versionCode": 3,
+  "versionName": "1.0.2",
+  "notes": "用于测试应用内更新",
   "url": "https://8.154.33.143/app/desk/mom-live-setup.exe",
-  "size": 0,
-  "sha256": ""
+  "size": 28327225,
+  "sha256": "a2af3e5038a7ada71f989647d03b5555e6e76df56f95cdb025af8fea9f69eefe"
 }
