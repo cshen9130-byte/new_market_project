@@ -921,16 +921,19 @@ export default function PrivateFundDetailPage() {
   }
 
   useEffect(() => {
-    if (!beian_hao) return
-    const manager = data?.info?.manager?.trim()
+    if (!beian_hao || !data || data.partial) return
+    if (data.info.manager_registration_no) return
+    const manager = data.info.manager?.trim()
     const qs = manager ? `?manager=${encodeURIComponent(manager)}` : ""
+    let cancelled = false
     fetch(`/ma/api/private-funds/${encodeURIComponent(beian_hao)}/company${qs}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d?.registration_no) setManagerRegistrationNo(d.registration_no)
+        if (!cancelled && d?.registration_no) setManagerRegistrationNo(d.registration_no)
       })
       .catch(() => {})
-  }, [beian_hao, data?.info?.manager])
+    return () => { cancelled = true }
+  }, [beian_hao, data])
 
   useEffect(() => {
     if (data?.info?.manager_registration_no) {
@@ -950,66 +953,68 @@ export default function PrivateFundDetailPage() {
     const headers = userFetchHeaders()
     const detailUrl = `/ma/api/private-funds/${encodeURIComponent(beian_hao)}`
 
-    // Phase 1: list-cache header (name / latest NAV / period returns) for instant paint.
-    const headerPromise = fetch(`${detailUrl}?phase=header`, { headers })
-      .then(async (r) => {
-        if (!r.ok) return null
-        return r.json() as Promise<DetailData>
-      })
-      .catch(() => null)
-
-    void headerPromise.then((header) => {
-      if (cancelled || !header?.info) return
-      setData((prev) => {
-        // Don't clobber a full response that won the race.
-        if (prev && prev.partial === false) return prev
-        if (prev && !prev.partial && (prev.nav_series?.length ?? 0) > 0) return prev
-        return header
-      })
-      setLoading(false)
-    })
-
-    // Phase 2: full detail with NAV series + refined metrics.
-    // Abort if the series path hangs (e.g. cold valuation history scan) so the UI
-    // is not stuck on “加载净值曲线…” forever after the header already painted.
+    // Header first, then the full body. Starting both together makes the chart
+    // wait behind the heavy detail query (AMAC name scan, NAV rebuild).
+    const headerAbort = new AbortController()
     const seriesAbort = new AbortController()
+    const headerTimeout = window.setTimeout(() => headerAbort.abort(), 8_000)
     const seriesTimeout = window.setTimeout(() => seriesAbort.abort(), 45_000)
-    fetch(detailUrl, { headers, signal: seriesAbort.signal })
-      .then((r) => {
+
+    void (async () => {
+      let header: DetailData | null = null
+      try {
+        const r = await fetch(`${detailUrl}?phase=header`, { headers, signal: headerAbort.signal })
+        if (r.ok) header = await r.json() as DetailData
+      } catch {
+        header = null
+      } finally {
+        window.clearTimeout(headerTimeout)
+      }
+      if (cancelled) return
+      if (header?.info) {
+        setData((prev) => {
+          if (prev && prev.partial === false) return prev
+          if (prev && !prev.partial && (prev.nav_series?.length ?? 0) > 0) return prev
+          return header
+        })
+        setLoading(false)
+      }
+
+      loadFundMeta(beian_hao)
+      fetch("/ma/api/ops/team-tags?category=fund")
+        .then((r) => r.json())
+        .then((d) => Array.isArray(d) ? setAvailTeamTags(d.map((t: { name: string }) => t.name)) : null)
+        .catch(() => {})
+      refreshTrackedIds()
+
+      try {
+        const r = await fetch(detailUrl, { headers, signal: seriesAbort.signal })
         if (!r.ok) throw new Error(`HTTP ${r.status}`)
-        return r.json() as Promise<DetailData>
-      })
-      .then((full) => {
+        const full = await r.json() as DetailData
         if (cancelled) return
         setData(full)
         setError(null)
         // Detail open write-throughs 跟踪产品 list tip — drop stale client list rows
         // so returning to the list picks up the same 最新净值日期 as this page.
         window.setTimeout(() => invalidateTrackingListCache(), 400)
-      })
-      .catch(async (e: Error) => {
+      } catch (e) {
         if (cancelled) return
-        const header = await headerPromise
-        // Keep partial header visible if the series request fails / times out.
-        if (!header?.info) setError(e.name === "AbortError" ? "加载超时" : e.message)
-      })
-      .finally(() => {
+        const err = e as Error
+        if (!header?.info) setError(err.name === "AbortError" ? "加载超时" : err.message)
+      } finally {
         window.clearTimeout(seriesTimeout)
-        if (cancelled) return
-        setLoading(false)
-        setSeriesLoading(false)
-      })
-
-    loadFundMeta(beian_hao)
-    fetch("/ma/api/ops/team-tags?category=fund")
-      .then((r) => r.json())
-      .then((d) => Array.isArray(d) ? setAvailTeamTags(d.map((t: { name: string }) => t.name)) : null)
-      .catch(() => {})
-    refreshTrackedIds()
+        if (!cancelled) {
+          setLoading(false)
+          setSeriesLoading(false)
+        }
+      }
+    })()
 
     return () => {
       cancelled = true
+      headerAbort.abort()
       seriesAbort.abort()
+      window.clearTimeout(headerTimeout)
       window.clearTimeout(seriesTimeout)
     }
   }, [beian_hao])
@@ -1027,9 +1032,9 @@ export default function PrivateFundDetailPage() {
       .finally(() => setSeriesLoading(false))
   }, [beian_hao])
 
-  // Fetch peer monthly stats once the main fund data (and its resolved strategy) is available
+  // Peer ranks wait until the full series is in, so they don't compete with first paint.
   useEffect(() => {
-    if (!beian_hao || !data) return
+    if (!beian_hao || !data || data.partial) return
     const strategy = data.info.strategy_l1 ?? data.info.strategy_l2
     if (!strategy) return
     const qs = `strategy=${encodeURIComponent(strategy)}`
@@ -1041,7 +1046,7 @@ export default function PrivateFundDetailPage() {
       .then((r) => r.ok ? r.json() : { yearly: [] })
       .then((d) => { if (Array.isArray(d.yearly)) setPeerYearly(d.yearly) })
       .catch(() => {})
-  }, [beian_hao, data?.info.strategy_l1, data?.info.strategy_l2])
+  }, [beian_hao, data?.partial, data?.info.strategy_l1, data?.info.strategy_l2])
 
   const [chartMode, setChartMode] = useState<"nav" | "return">("return")
   const [fundSeriesVisible, setFundSeriesVisible] = useState(true)
@@ -1071,7 +1076,7 @@ export default function PrivateFundDetailPage() {
   const [materialMetaRows, setMaterialMetaRows] = useState<MaterialMetaRow[]>([])
 
   useEffect(() => {
-    if (!beian_hao) return
+    if (!beian_hao || seriesLoading) return
     let cancelled = false
     fetch(`/ma/api/ops/fund-contracts?beian_hao=${encodeURIComponent(beian_hao)}`)
       .then((r) => r.json())
@@ -1084,7 +1089,7 @@ export default function PrivateFundDetailPage() {
         if (!cancelled) setMaterialMetaRows([])
       })
     return () => { cancelled = true }
-  }, [beian_hao, detailTab])
+  }, [beian_hao, detailTab, seriesLoading])
 
   const navChartCaptureRef = useRef<HTMLDivElement>(null)
   const navChartLightboxRef = useRef<HTMLDivElement>(null)
@@ -1203,6 +1208,8 @@ export default function PrivateFundDetailPage() {
       setBenchmarkData([])
       return
     }
+    // Index history is a wide read. Wait until the fund series is on screen.
+    if (data.partial) return
 
     const first = data.nav_series[0]?.price_date
     const last = data.nav_series[data.nav_series.length - 1]?.price_date

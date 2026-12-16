@@ -122,6 +122,8 @@ A hand add uses the pool row's `imported_at` (`source_file = manual_add`). A lat
 
 **Fix.** `fe.first_entry_date` is the earliest day above. For the two examples that is 2026-09-08 (`SBAE63`) and 2026-06-04 (`SAVH67`). Keyword search uses the same SQL. The browser list cache key moved to `tracking_list_cache_v13` on 2026-10-23 (v12 kept the 藤创藤达 duplicate below). The server one-shot `_trackingListFirstEntryDateV1` drops the in-memory list JSON once per process.
 
+The list joins `ops_tracking_first_entry` instead of recomputing the MIN on every page view. That table is only filled by `sqlTrackingFirstEntryByCode()` (nightly list-cache rebuild, pool membership changes, and the first request when the table is empty). It is not `ops_tracking_funds_list_cache.refreshed_at` or `as_of_date`.
+
 ### What must not come back (2026-10-23)
 
 **Symptom.** 跟踪产品 showed 藤创藤达CTA1号A类 twice, both at 2026-10-22 / 1.0277 / +0.20%.

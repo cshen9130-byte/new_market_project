@@ -73,6 +73,21 @@ export async function lookupAmacFundName(beianHao: string): Promise<string | nul
   }
 }
 
+let amacFundNoUpperIndexReady = false
+
+/**
+ * List and name lookup compare UPPER(BTRIM(fund_no)). Without this expression
+ * index that comparison seq-scans ~250k AMAC rows on every 跟踪产品 page.
+ */
+export async function ensureAmacFundNoUpperIndex(): Promise<void> {
+  if (amacFundNoUpperIndexReady) return
+  await query(
+    `CREATE INDEX IF NOT EXISTS idx_amac_private_funds_fund_no_upper
+       ON amac_private_funds (UPPER(BTRIM(fund_no)))`,
+  )
+  amacFundNoUpperIndexReady = true
+}
+
 /** Replace stale stored names with the current AMAC name for a page of list rows. */
 export async function overlayAmacOfficialProductNames<T extends {
   beian_hao: string
@@ -195,17 +210,26 @@ export async function lookupAmacManagerByName(
   const name = managerName.trim()
   if (!name) return null
 
-  const rows = await query<AmacManagerRow>(
+  const exact = await query<AmacManagerRow>(
     `SELECT m.manager_name, d.mgmt_scale_range AS mgmt_scale, m.registration_no
      FROM amac_managers m
      JOIN amac_manager_details d ON d.registration_no = m.registration_no
      WHERE m.manager_name = $1
-        OR m.manager_name ILIKE '%' || $1 || '%'
-     ORDER BY CASE WHEN m.manager_name = $1 THEN 0 ELSE 1 END, LENGTH(m.manager_name) ASC
      LIMIT 1`,
     [name],
   )
-  return rows[0] ?? null
+  if (exact[0]) return exact[0]
+  // Leading-wildcard ILIKE cannot use the name index. Run it only after an exact miss.
+  const fuzzy = await query<AmacManagerRow>(
+    `SELECT m.manager_name, d.mgmt_scale_range AS mgmt_scale, m.registration_no
+     FROM amac_managers m
+     JOIN amac_manager_details d ON d.registration_no = m.registration_no
+     WHERE m.manager_name ILIKE '%' || $1 || '%'
+     ORDER BY LENGTH(m.manager_name) ASC
+     LIMIT 1`,
+    [name],
+  )
+  return fuzzy[0] ?? null
 }
 
 export type AmacManagerDetailFields = {
@@ -409,8 +433,8 @@ export async function lookupAmacFundMetadata(
          NULLIF(BTRIM(a.mandator_name), '') AS mandator_name,
          a.establish_date::text AS establish_date,
          a.put_on_record_date::text AS put_on_record_date,
-         COALESCE(d_reg.mgmt_scale_range, d_name.mgmt_scale_range, d_fuzzy.mgmt_scale_range) AS mgmt_scale,
-         COALESCE(d_reg.registration_no, d_name.registration_no, d_fuzzy.registration_no) AS registration_no,
+         COALESCE(d_reg.mgmt_scale_range, d_name.mgmt_scale_range) AS mgmt_scale,
+         COALESCE(d_reg.registration_no, d_name.registration_no) AS registration_no,
          NULLIF(BTRIM(a.working_state), '') AS working_state
        FROM amac_private_funds a
        LEFT JOIN amac_manager_details d_reg
@@ -419,15 +443,6 @@ export async function lookupAmacFundMetadata(
          ON m_exact.manager_name = a.manager_name
        LEFT JOIN amac_manager_details d_name
          ON d_name.registration_no = m_exact.registration_no
-       LEFT JOIN LATERAL (
-         SELECT m.registration_no, d.mgmt_scale_range
-         FROM amac_managers m
-         JOIN amac_manager_details d ON d.registration_no = m.registration_no
-         WHERE a.manager_name IS NOT NULL AND BTRIM(a.manager_name) <> ''
-           AND m.manager_name ILIKE '%' || a.manager_name || '%'
-         ORDER BY LENGTH(m.manager_name) ASC
-         LIMIT 1
-       ) d_fuzzy ON TRUE
        WHERE UPPER(BTRIM(a.fund_no)) = ANY($1::text[])
        ORDER BY CASE WHEN UPPER(BTRIM(a.fund_no)) = UPPER($2) THEN 0 ELSE 1 END
        LIMIT 1`,
@@ -436,14 +451,24 @@ export async function lookupAmacFundMetadata(
 
     if (fundRows[0]) {
       const row = fundRows[0]
+      let mgmtScale = row.mgmt_scale?.trim() || null
+      let registrationNo = row.registration_no?.trim() || null
+      const managerName = row.manager_name?.trim() || ""
+      if (!registrationNo && managerName) {
+        const fuzzy = await lookupAmacManagerByName(managerName)
+        if (fuzzy) {
+          mgmtScale = mgmtScale || fuzzy.mgmt_scale?.trim() || null
+          registrationNo = fuzzy.registration_no?.trim() || null
+        }
+      }
       return {
         fund_name: row.fund_name?.trim() || null,
-        manager_name: row.manager_name?.trim() || null,
+        manager_name: managerName || null,
         mandator_name: row.mandator_name?.trim() || null,
         establish_date: fmtDate(row.establish_date),
         put_on_record_date: fmtDate(row.put_on_record_date),
-        mgmt_scale: row.mgmt_scale?.trim() || null,
-        registration_no: row.registration_no?.trim() || null,
+        mgmt_scale: mgmtScale,
+        registration_no: registrationNo,
         working_state: row.working_state?.trim() || null,
       }
     }

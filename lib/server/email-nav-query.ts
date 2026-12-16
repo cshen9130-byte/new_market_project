@@ -2514,9 +2514,13 @@ export function sanitizeMisassignedUnitNavRows(rows: LegacyNavRow[]): LegacyNavR
     // real unit reset (GT288A 2025-06-09 → 2025-06-10, unit 1.1871 → 1.0000 while
     // 累计 stays ~1.19). That prior day is the real unit. A misassigned ex-div
     // row sits after a day that already has 累计 > 单位.
+    // A unit-only previous day has not shown a dividend gap either. 汇融CTA增强13号B类
+    // 2026-12-08 is unit-only 1.088, 2026-12-09 is 单位=累计 1.0876, and 2026-12-11
+    // is the first ex-div (单位 1.0067 / 累计 1.0867). Dividing 12-09 by that next
+    // ratio rewrote it to 1.0075 and the following 复权 spiked.
+    if (prevCum == null) continue
     if (
-      prevCum != null
-      && Math.abs(prevUnit - prevCum) / prevCum <= 0.001
+      Math.abs(prevUnit - prevCum) / prevCum <= 0.001
       && currVsPrev > 0.9
       && currVsPrev < 1.1
     ) {

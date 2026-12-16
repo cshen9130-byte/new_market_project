@@ -595,6 +595,13 @@ export async function refreshTrackingFundsListCache(): Promise<number> {
     console.error("[tracking-funds-list-cache] detail NAV cache refresh failed:", err)
   }
 
+  try {
+    const { refreshTrackingFirstEntry } = await import("@/lib/server/tracking-first-entry")
+    await refreshTrackingFirstEntry()
+  } catch (err) {
+    console.error("[tracking-funds-list-cache] first-entry refresh failed:", err)
+  }
+
   logProgress(`done — ${funds.length} rows (backfilled ${patched} null-NAV rows)`)
   return funds.length
 }

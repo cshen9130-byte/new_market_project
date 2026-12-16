@@ -88,9 +88,25 @@ type SourceRow = {
   manual_d: string | null
 }
 
+const SOURCE_DATES_TTL_MS = 120_000
+const sourceDatesCache = new Map<string, { at: number; dates: NavSourceDates | null }>()
+
 async function loadSourceDatesByCode(codes: string[]): Promise<Map<string, NavSourceDates>> {
   const out = new Map<string, NavSourceDates>()
   if (codes.length === 0) return out
+  const now = Date.now()
+  const missing: string[] = []
+  for (const raw of codes) {
+    const key = raw.trim().toUpperCase()
+    if (!key) continue
+    const hit = sourceDatesCache.get(key)
+    if (hit && now - hit.at < SOURCE_DATES_TTL_MS) {
+      if (hit.dates) out.set(key, hit.dates)
+    } else {
+      missing.push(key)
+    }
+  }
+  if (missing.length === 0) return out
   const rows = await query<SourceRow>(
     `WITH codes AS (
        SELECT UPPER(BTRIM(x)) AS code FROM unnest($1::text[]) AS t(x)
@@ -149,14 +165,27 @@ async function loadSourceDatesByCode(codes: string[]): Promise<Map<string, NavSo
      LEFT JOIN email_nav ON email_nav.code = c.code
      LEFT JOIN manual_nav ON manual_nav.code = c.code
      LEFT JOIN val ON val.code = c.code`,
-    [codes],
+    [missing],
   )
+  const seen = new Set<string>()
   for (const row of rows) {
-    out.set(row.code.trim().toUpperCase(), {
+    const key = row.code.trim().toUpperCase()
+    const dates = {
       fof: row.fof_d,
       email: row.email_d,
       manual: row.manual_d,
-    })
+    }
+    out.set(key, dates)
+    sourceDatesCache.set(key, { at: now, dates })
+    seen.add(key)
+  }
+  for (const key of missing) {
+    if (seen.has(key)) continue
+    sourceDatesCache.set(key, { at: now, dates: null })
+  }
+  if (sourceDatesCache.size > 800) {
+    const oldest = sourceDatesCache.keys().next().value
+    if (oldest) sourceDatesCache.delete(oldest)
   }
   return out
 }

@@ -177,6 +177,28 @@ async function loadManualOperationDate(keys: Array<string | null | undefined>): 
   return null
 }
 
+/**
+ * Header paint uses a stored series even when its tip lags the list cache by a
+ * few days. Replacing that history with the one-point list stub keeps the chart
+ * on “加载净值曲线…” until the slow rebuild finishes. The full request still
+ * refreshes a stale tip. A seed mismatch stays on the stub so a collapsed 复权
+ * series is not shown as current.
+ */
+function seriesForHeaderPaint(
+  navCache: { nav_series: LegacyNavRow[] } | null,
+  listStub: LegacyNavRow[],
+  beian: string,
+): LegacyNavRow[] {
+  if (
+    navCache
+    && navCache.nav_series.length >= 2
+    && detailNavCacheMatchesSeed(navCache, beian)
+  ) {
+    return navCache.nav_series
+  }
+  return listStub
+}
+
 /** Drop non-trading days from detail payload (also sanitizes stale in-memory cache). */
 function sanitizeDetailNavSeries<T extends LegacyNavRow>(rows: T[]): T[] {
   const filtered = rows.filter((row) => isChinaTradingDay(String(row.price_date).slice(0, 10)))
@@ -440,9 +462,7 @@ export async function GET(
           lookupAmacWorkingState(payload.info.beian_hao || rawId).catch(() => null),
         ])
         const headerSeries = sanitizeDetailNavSeries(clipRowsOnOrAfterInception(
-          navCache && isDetailNavCacheFresh(navCache, cached)
-            ? navCache.nav_series
-            : payload.nav_series,
+          seriesForHeaderPaint(navCache, payload.nav_series, payload.info.beian_hao || rawId),
           inceptionDate,
         ))
         const headerPerf = headerSeries.length >= 2 ? performanceFromSeries(headerSeries, inceptionDate) : null
@@ -672,24 +692,29 @@ export async function GET(
     let shortName = info.short_name ?? ""
     let strategy_l3: string | null = info.strategy_l3 ?? null
 
-    if (manualNavPointsForBeian(teamManualMap, routeBeianHao).length === 0) {
-      const extraManual = await loadManualTeamNavBatch([routeBeianHao])
+    const needsExtraManual = manualNavPointsForBeian(teamManualMap, routeBeianHao).length === 0
+    // Overlap the large NAV-cache read with identity lookups. Freshness is checked after.
+    const navCachePromise = getDetailNavCache(routeBeianHao, productName).catch(() => null)
+    const [extraManual, nextListHeader, bflNameRows, trackKeys] = await Promise.all([
+      needsExtraManual ? loadManualTeamNavBatch([routeBeianHao]) : Promise.resolve(null),
+      listHeader
+        ? Promise.resolve(listHeader)
+        : lookupListCacheFundHeader(routeBeianHao).then((hit) =>
+            hit ?? lookupListCacheFundHeader(productName),
+          ),
+      query<{ product_name: string; short_name: string | null }>(
+        `SELECT product_name, short_name FROM private_fund_info_bfl WHERE beian_hao = $1 LIMIT 1`,
+        [routeBeianHao],
+      ).catch(() => [] as { product_name: string; short_name: string | null }[]),
+      resolveFundElementsBeianKeys(routeBeianHao, productName),
+    ])
+    if (extraManual) {
       teamManualPoints = [
         ...teamManualPoints,
         ...manualNavPointsForBeian(extraManual, routeBeianHao),
       ]
     }
-
-    if (!listHeader) {
-      listHeader =
-        await lookupListCacheFundHeader(routeBeianHao)
-        ?? await lookupListCacheFundHeader(productName)
-    }
-
-    const bflNameRows = await query<{ product_name: string; short_name: string | null }>(
-      `SELECT product_name, short_name FROM private_fund_info_bfl WHERE beian_hao = $1 LIMIT 1`,
-      [routeBeianHao],
-    ).catch(() => [] as { product_name: string; short_name: string | null }[])
+    if (!listHeader && nextListHeader) listHeader = nextListHeader
     if (!shortName && bflNameRows[0]?.short_name) {
       shortName = bflNameRows[0].short_name
     }
@@ -705,9 +730,8 @@ export async function GET(
       ?? lookupManagedProductOverride(productName)
       ?? lookupManagedProductOverride(rawId)
 
-    // Cheap track row first so AMAC gets proper hints; then NAV + AMAC + strategy in parallel.
-    // Share-class codes (VN917B) have no AMAC/BFL row — inherit parent SVN917 like 基金档案.
-    const trackKeys = await resolveFundElementsBeianKeys(routeBeianHao, productName)
+    // Track keys were resolved with the NAV cache read. Share-class codes
+    // (VN917B) have no AMAC/BFL row — inherit parent SVN917 like 基金档案.
     // Keep operation_date out of this SELECT — a missing column would blank
     // 成立时间 / 管理人 / 规模 the same way it blanks 基金档案 申赎 fields.
     const bflTrackRows = await loadBasicinfoTrackByBeianKeys<{
@@ -744,7 +768,7 @@ export async function GET(
         ? { ...listHeader, nav_date: privateListTip }
         : listHeader
     }
-    const pgCached = await getDetailNavCache(routeBeianHao, productName)
+    const pgCached = await navCachePromise
     const pgCacheHit =
       pgCached != null
       && isDetailNavCacheFresh(pgCached, listHeader, privateListTip)

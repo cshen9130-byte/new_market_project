@@ -119,23 +119,18 @@ export async function loadManagedProductTeamNavTips(
   const [manualMap, emailRows] = await Promise.all([
     loadManualTeamNavBatch(codes),
     query<{ code: string; nav_date: string; nav: string }>(
-      `SELECT code, nav_date::text AS nav_date, nav::text AS nav
-       FROM (
-         SELECT
-           product_code AS code,
-           nav_date,
-           nav,
-           ROW_NUMBER() OVER (
-             PARTITION BY product_code
-             ORDER BY nav_date DESC, id DESC
-           ) AS rn
+      `SELECT e.product_code AS code, e.nav_date::text AS nav_date, e.nav::text AS nav
+       FROM unnest($1::text[]) AS c(code)
+       CROSS JOIN LATERAL (
+         SELECT product_code, nav_date, nav
          FROM ops_email_nav_records
-         WHERE product_code = ANY($1::text[])
+         WHERE product_code = c.code
            AND nav_date <= $2::date
            AND nav IS NOT NULL
            AND nav > 0
-       ) t
-       WHERE rn <= $3
+         ORDER BY nav_date DESC, id DESC
+         LIMIT $3
+       ) e
        ORDER BY code, nav_date ASC`,
       [codes, cutoff, TEAM_NAV_TIP_DATES],
     ).catch((err) => {

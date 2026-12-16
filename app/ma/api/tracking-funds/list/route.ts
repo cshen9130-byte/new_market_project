@@ -21,13 +21,13 @@ import { sqlSubjectNameIsStockCostBucket } from "@/lib/server/fund-holding-code"
 import { appendStrategyLevelFilter } from "@/lib/ma/strategy-unconfigured"
 import { applyFundElementListSort, overlayFundElementListFields } from "@/lib/server/fund-elements-lookup"
 import { overlayLatestChangeDate, sqlLatestChangeAt } from "@/lib/server/product-latest-change"
-import { sqlTrackingFirstEntryByCode } from "@/lib/server/tracking-first-entry"
 import { attachJyPoolFlags, collapseAliasedTrackingIdentities, parsePoolPresence, purgeValuationFilenameIdentities,
   repairBogusBeianIdentities, REGISTER_POOL_TABLE, sqlPoolPresenceClause, teamVisibleTrackingFundsUnionSql, type PoolPresence } from "@/lib/server/tracking-pool-membership"
 import { expandFundSearchKeywords, sqlNameOrCodeShareClass, sqlPreferAmacOfficialName } from "@/lib/server/fund-name-match"
 import { resolveTrackingKeywordBeianCodes } from "@/lib/server/tracking-keyword-search"
-import { sqlTrackingIdentityKeyColumns, sqlVisibleTrackingIdentity } from "@/lib/server/tracking-list-identity"
-import { overlayAmacOfficialProductNames } from "@/lib/server/amac-fund-metadata"
+import { sqlTrackingHiddenParentCte, sqlTrackingIdentityKeyColumns, sqlTrackingVisibleWhere, sqlVisibleTrackingIdentity } from "@/lib/server/tracking-list-identity"
+import { ensureTrackingFirstEntryReady } from "@/lib/server/tracking-first-entry"
+import { ensureAmacFundNoUpperIndex, overlayAmacOfficialProductNames } from "@/lib/server/amac-fund-metadata"
 import { cleanValuationDerivedFundName, isValuationReportTitle } from "@/lib/server/valuation-filename"
 
 function appendEmailOpsJyPoolFilters(
@@ -432,7 +432,8 @@ function bflOpsNavPctExpr(): string {
  * and moves forward when email / FOF sync inserts the row during a cache build.
  * See docs/tracking-pool-rules.md.
  */
-const FIRST_ENTRY_JOIN = `LEFT JOIN (${sqlTrackingFirstEntryByCode()}) fe ON fe.code = UPPER(BTRIM(i.beian_hao))`
+// Snapshot of sqlTrackingFirstEntryByCode(), not cache.refreshed_at. See tracking-first-entry.ts.
+const FIRST_ENTRY_JOIN = `LEFT JOIN ops_tracking_first_entry fe ON fe.code = UPPER(BTRIM(i.beian_hao))`
 
 const LIST_CACHE_JOINS = `
     LEFT JOIN ops_tracking_funds_list_cache cache ON cache.beian_hao = i.beian_hao
@@ -443,7 +444,12 @@ const LIST_CACHE_JOINS = `
       ORDER BY latest_nav_date DESC NULLS LAST
       LIMIT 1
     ) pinfo_tip ON true
-    LEFT JOIN amac_private_funds amac ON UPPER(BTRIM(amac.fund_no)) = UPPER(BTRIM(i.beian_hao))`
+    LEFT JOIN LATERAL (
+      SELECT fund_name
+      FROM amac_private_funds am
+      WHERE UPPER(BTRIM(am.fund_no)) = UPPER(BTRIM(i.beian_hao))
+      LIMIT 1
+    ) amac ON true`
 
 /**
  * 火富牛 writes private_fund_info.latest_nav_date without rebuilding
@@ -596,7 +602,13 @@ function buildCachedFromClause(
   pool: string,
   isCustomPool: boolean,
   isMineAllPool: boolean,
+  opts?: { lightweight?: boolean },
 ): string {
+  // Count does not read 火富牛 tips or AMAC names. Skip those per-fund lookups.
+  const joins = opts?.lightweight
+    ? `
+    LEFT JOIN ops_tracking_funds_list_cache cache ON cache.beian_hao = i.beian_hao`
+    : LIST_CACHE_JOINS
   if (pool === "all") {
     return `FROM (
       WITH grouped AS (
@@ -624,7 +636,8 @@ function buildCachedFromClause(
           (g.beian_hao ~ '^[A-Za-z0-9]{4,16}$') AS is_code,
           ${sqlNameOrCodeShareClass("g.product_name", "g.beian_hao")} AS share_class
         FROM grouped g
-      )
+      ),
+      ${sqlTrackingHiddenParentCte("keyed")}
       SELECT k.beian_hao, k.product_name, k.first_added_at
       FROM keyed k
       WHERE (
@@ -636,9 +649,9 @@ function buildCachedFromClause(
              AND c.share_class IS NOT DISTINCT FROM k.share_class
          )
       )
-        AND ${sqlHideParentBesideShareClass("k")}
+        AND ${sqlTrackingVisibleWhere("k")}
     ) i
-    ${LIST_CACHE_JOINS}`
+    ${joins}`
   }
   if (pool === "bfl_ops") {
     // Start from type6 membership so manual adds appear immediately even before
@@ -652,13 +665,13 @@ function buildCachedFromClause(
       WHERE t.register_number IS NOT NULL
       ORDER BY t.register_number, t.updated_at DESC NULLS LAST, t.id DESC
     ) i
-    ${LIST_CACHE_JOINS}`
+    ${joins}`
   }
   if (pool === "bfl") {
     return `FROM (
       SELECT i0.*, NULL::date AS first_added_at FROM private_fund_info_bfl i0
     ) i
-    ${LIST_CACHE_JOINS}`
+    ${joins}`
   }
   if (isCustomPool) {
     const poolFilter = isMineAllPool
@@ -678,12 +691,13 @@ function buildCachedFromClause(
         SELECT g.*,
           ${sqlShareClassKeyColumns("g")}
         FROM grouped g
-      )
+      ),
+      ${sqlTrackingHiddenParentCte("keyed")}
       SELECT k.beian_hao, k.product_name, k.first_added_at
       FROM keyed k
-      WHERE ${sqlHideParentBesideShareClass("k")}
+      WHERE ${sqlTrackingVisibleWhere("k")}
     ) i
-    ${LIST_CACHE_JOINS}`
+    ${joins}`
   }
   const sourceTable =
     pool === "selected" ? "selected_pool"
@@ -704,12 +718,13 @@ function buildCachedFromClause(
       SELECT g.*,
         ${sqlShareClassKeyColumns("g")}
       FROM grouped g
-    )
+    ),
+    ${sqlTrackingHiddenParentCte("keyed")}
     SELECT k.beian_hao, k.product_name, k.first_added_at
     FROM keyed k
-    WHERE ${sqlHideParentBesideShareClass("k")}
+    WHERE ${sqlTrackingVisibleWhere("k")}
   ) i
-  ${LIST_CACHE_JOINS}`
+  ${joins}`
 }
 
 type CachedListOpts = {
@@ -918,7 +933,7 @@ async function buildFastKeywordCachedBody(opts: CachedListOpts): Promise<{
     try {
       const addedRows = await query<{ register_number: string; first_added_at: string | null }>(
         firstAddedSql(),
-        [pageCodes],
+        [pageCodes.map((code) => code.trim().toUpperCase())],
       )
       for (const row of addedRows) {
         if (row.register_number && row.first_added_at) {
@@ -969,7 +984,7 @@ async function buildFastKeywordCachedBody(opts: CachedListOpts): Promise<{
 
 function firstAddedSql(): string {
   return `SELECT code AS register_number, first_entry_date::text AS first_added_at
-    FROM (${sqlTrackingFirstEntryByCode()}) fe
+    FROM ops_tracking_first_entry
     WHERE code = ANY($1::text[])`
 }
 
@@ -1100,6 +1115,9 @@ async function handleCachedTrackingList(opts: {
           ? `${orderCol} ${sortDir} NULLS LAST, ${resolvedCachedProductNameExpr()} ASC`
           : `${orderCol} ${sortDir} NULLS LAST`
       const baseFrom = buildCachedFromClause(pool, isCustomPool, isMineAllPool)
+      const countFrom = keyword
+        ? baseFrom
+        : buildCachedFromClause(pool, isCustomPool, isMineAllPool, { lightweight: true })
 
       if (personalTags.length > 0) {
         await query(`
@@ -1153,7 +1171,7 @@ async function handleCachedTrackingList(opts: {
           [...filterParams, pageSize, offset],
         ),
         query<{ total: string }>(
-          `SELECT COUNT(*) AS total ${baseFrom} ${whereClause}`,
+          `SELECT COUNT(*) AS total ${countFrom} ${whereClause}`,
           filterParams,
         ),
       ])
@@ -1176,19 +1194,27 @@ async function handleCachedTrackingList(opts: {
       totalPages: number
       data: TrackRow[]
     }
-    const data = await withEmailOpsJyFlags(
-      pool,
-      await overlayLatestChangeDate(
-        await overlayFundElementListFields(
-          sanitizeTrackRows(
-            await overlayPlatformInfoNavOnTrackRows(
-              await overlayTeamNavOnTrackRows(responseBody.data ?? [], asOfDate),
-              asOfDate,
-            ),
-          ),
-        ),
+    const baseRows = sanitizeTrackRows(responseBody.data ?? [])
+    // Team NAV feeds the platform tip. Element fields and 最新变动日期 do not,
+    // so they run alongside that pair instead of after it.
+    const [navRows, elementRows, changeRows] = await Promise.all([
+      overlayPlatformInfoNavOnTrackRows(
+        await overlayTeamNavOnTrackRows(baseRows, asOfDate),
+        asOfDate,
       ),
-    )
+      overlayFundElementListFields(baseRows),
+      overlayLatestChangeDate(baseRows),
+    ])
+    const merged = navRows.map((row, i) => {
+      const change = changeRows[i]
+      return {
+        ...elementRows[i],
+        ...row,
+        latest_change_date: change?.latest_change_date ?? null,
+        latest_change_label: change?.latest_change_label ?? null,
+      }
+    })
+    const data = await withEmailOpsJyFlags(pool, merged)
     return NextResponse.json({ ...responseBody, data })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
@@ -1427,6 +1453,10 @@ export async function GET(req: Request) {
   // Name repair and pool sync must not sit in front of the table. They invalidate
   // the list cache themselves when they actually change a row.
   void reconcileAccountRiskDirectNavDisplayNamesSafe()
+  await Promise.all([
+    ensureTrackingFirstEntryReady(),
+    ensureAmacFundNoUpperIndex(),
+  ])
   const userId = String(req.headers.get("x-market-user-id") || "").trim()
   recordInteractiveUserTraffic("/ma/api/tracking-funds/list", "GET", userId)
   const { searchParams } = new URL(req.url)

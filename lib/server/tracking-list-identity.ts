@@ -26,6 +26,77 @@ export function sqlTrackingIdentityKeyColumns(alias: string): string {
 }
 
 /**
+ * Parent rows to drop, as hash joins.
+ *
+ * The same rule as the parent-hide branch of {@link sqlVisibleTrackingIdentity}.
+ * That branch is an OR inside EXISTS. Postgres runs it as a nested loop over
+ * every tracked fund (about 1,500 passes of the keyed list, ~0.5s, and it has
+ * been ~6s when the regexes were inline). Callers that already have a
+ * `keyed` CTE should append this and filter with {@link sqlTrackingVisibleWhere}.
+ */
+export function sqlTrackingHiddenParentCte(keyed = "keyed"): string {
+  const share = `
+       AND sib.is_share_code
+       AND NOT parent.is_share_code
+       AND sib.beian_hao <> parent.beian_hao
+       AND sib.name_key IS NOT DISTINCT FROM parent.name_key`
+  return `
+    hide_by_family AS (
+      SELECT parent.beian_hao
+      FROM ${keyed} parent
+      JOIN ${keyed} sib
+        ON sib.family_key = parent.family_key
+       ${share}
+    ),
+    hide_by_parent_code AS (
+      SELECT parent.beian_hao
+      FROM ${keyed} parent
+      JOIN ${keyed} sib
+        ON sib.share_parent_code = UPPER(BTRIM(parent.beian_hao))
+       ${share}
+    ),
+    hide_by_s_parent AS (
+      SELECT parent.beian_hao
+      FROM ${keyed} parent
+      JOIN ${keyed} sib
+        ON sib.share_s_parent_code = UPPER(BTRIM(parent.beian_hao))
+       ${share}
+    ),
+    hidden_parent AS (
+      SELECT beian_hao FROM hide_by_family
+      UNION
+      SELECT beian_hao FROM hide_by_parent_code
+      UNION
+      SELECT beian_hao FROM hide_by_s_parent
+    )`
+}
+
+/**
+ * Visible-row predicate once {@link sqlTrackingHiddenParentCte} is in the same WITH.
+ * Same keep/drop result as {@link sqlVisibleTrackingIdentity}.
+ */
+export function sqlTrackingVisibleWhere(
+  rowAlias: string,
+  siblingFrom = "keyed",
+  hidden = "hidden_parent",
+): string {
+  const self = `UPPER(BTRIM(${rowAlias}.beian_hao))`
+  return `NOT EXISTS (SELECT 1 FROM ${hidden} h WHERE h.beian_hao = ${rowAlias}.beian_hao)
+  AND NOT EXISTS (
+    SELECT 1 FROM ${siblingFrom} sib
+    WHERE sib.beian_hao <> ${rowAlias}.beian_hao
+      AND UPPER(BTRIM(sib.beian_hao)) = UPPER(BTRIM(${rowAlias}.canon_share))
+      AND UPPER(BTRIM(${rowAlias}.canon_share)) <> ${self}
+      AND sib.name_key IS NOT DISTINCT FROM ${rowAlias}.name_key
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM ${siblingFrom} sib
+    WHERE UPPER(BTRIM(sib.beian_hao)) = UPPER(BTRIM(${rowAlias}.canon_code))
+      AND UPPER(BTRIM(${rowAlias}.canon_code)) <> ${self}
+  )`
+}
+
+/**
  * One row per product on 跟踪产品.
  *
  * - Hide the parent when its A/B/C share is in the same list. Also match the
@@ -34,6 +105,9 @@ export function sqlTrackingIdentityKeyColumns(alias: string): string {
  *   is already listed under the same fund name. Do not rename SB595A to B595A
  *   unless that code is actually in the list.
  * - Drop a known 估值表 / custodian alias when its canonical 备案号 is listed.
+ *
+ * Hot list queries use {@link sqlTrackingHiddenParentCte} instead. This form
+ * stays for the historical cutoff SQL, where the keyed list is smaller.
  */
 export function sqlVisibleTrackingIdentity(rowAlias: string, siblingFrom = "keyed"): string {
   const self = `UPPER(BTRIM(${rowAlias}.beian_hao))`

@@ -4588,6 +4588,21 @@ function testGt288aFullHistoryKeepsPreSplitUnitAndInteriorGap() {
 
 testGt288aFullHistoryKeepsPreSplitUnitAndInteriorGap()
 
+function testHuirongPreDividendDaySurvivesUnitOnlyPrev() {
+  const rows = sanitizeMisassignedUnitNavRows([
+    { price_date: "2026-12-08", nav: "1.088", cumulative_nav: "", cum_nav_withdrawal: "", price_change: "" },
+    { price_date: "2026-12-09", nav: "1.0876", cumulative_nav: "1.0876", cum_nav_withdrawal: "1.0876", price_change: "" },
+    { price_date: "2026-12-11", nav: "1.0067", cumulative_nav: "", cum_nav_withdrawal: "1.0867", price_change: "" },
+  ])
+  const dec09 = rows.find((row) => row.price_date === "2026-12-09")
+  assert(
+    "汇融CTA增强13号B类 unit-only prior day does not scale the pre-dividend 单位",
+    dec09 != null && Math.abs(parseFloat(dec09.nav) - 1.0876) < 1e-6,
+  )
+}
+
+testHuirongPreDividendDaySurvivesUnitOnlyPrev()
+
 // STE102 京盈智投博远: on 2026-09-10 and 2026-09-23 the platform stored a stale
 // unit+0.10 in cumulative_nav and the real 累计 in cum_nav_withdrawal.
 // That gap is ~5% of unit, so it must NOT take the SQX078 column swap.

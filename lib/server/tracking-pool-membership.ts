@@ -311,11 +311,15 @@ export async function removeFundFromTrackingPool(pool: string, beian_hao: string
 export function invalidateTrackingPoolListCaches(poolKeys: string[]): void {
   if (poolKeys.length === 0) {
     invalidateListResponseCache()
-    return
+  } else {
+    for (const key of new Set([...poolKeys, "all"])) {
+      invalidateListResponseCache(key)
+    }
   }
-  for (const key of new Set([...poolKeys, "all"])) {
-    invalidateListResponseCache(key)
-  }
+  // A new pool row changes 首次入表. Refresh the snapshot off the request path.
+  void import("@/lib/server/tracking-first-entry")
+    .then((m) => m.scheduleTrackingFirstEntryRefresh(true))
+    .catch(() => {})
 }
 
 /** Remove fund memberships for custom pools that no longer exist in tracking_custom_pools. */
