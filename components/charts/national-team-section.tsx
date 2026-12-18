@@ -224,6 +224,7 @@ export default function NationalTeamSection() {
   const [chartEnd, setChartEnd] = useState("")
   const [chartPreset, setChartPreset] = useState<string>("1y")
   const [ready, setReady] = useState(false)
+  const [showHelp, setShowHelp] = useState(false)
 
   useEffect(() => {
     try {
@@ -511,10 +512,14 @@ export default function NationalTeamSection() {
 
   return (
     <div className="space-y-6">
+      {showHelp && <NationalTeamCalcDialog onClose={() => setShowHelp(false)} />}
       <Card className="gap-4 py-4">
         <div className="flex flex-col gap-3 px-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-base font-semibold leading-none">区间净申赎汇总</CardTitle>
+            <div className="flex items-center gap-2">
+              <CardTitle className="text-base font-semibold leading-none">区间净申赎汇总</CardTitle>
+              <CalcHelpButton onClick={() => setShowHelp(true)} />
+            </div>
             <div className="flex flex-wrap items-center justify-end gap-1.5">
               <div className="flex items-center gap-1.5 text-sm">
                 <span className="text-muted-foreground whitespace-nowrap">月份</span>
@@ -683,7 +688,10 @@ export default function NationalTeamSection() {
         <CardHeader className="space-y-3">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
             <div>
-              <CardTitle className="text-xl">泛国家队观察池净申赎历史走势</CardTitle>
+              <div className="flex items-center gap-2">
+                <CardTitle className="text-xl">泛国家队观察池净申赎历史走势</CardTitle>
+                <CalcHelpButton onClick={() => setShowHelp(true)} />
+              </div>
               <CardDescription className="mt-1">
                 {payload?.universe.note || NATIONAL_TEAM_UNIVERSE_NOTE}
                 {payload?.universe.count ? ` 当前纳入 ${payload.universe.count} 只。` : ""}
@@ -759,6 +767,116 @@ export default function NationalTeamSection() {
           )}
         </CardContent>
       </Card>
+    </div>
+  )
+}
+
+function CalcHelpButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-5 h-5 rounded-full border border-border text-muted-foreground hover:text-foreground text-xs leading-none flex items-center justify-center flex-shrink-0"
+      title="计算方法说明"
+      aria-label="计算方法说明"
+    >
+      ?
+    </button>
+  )
+}
+
+function Formula({ children }: { children: string }) {
+  return (
+    <div className="bg-muted rounded px-3 py-2 font-mono text-xs whitespace-pre-wrap">{children}</div>
+  )
+}
+
+function NationalTeamCalcDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+      onClick={onClose}
+    >
+      <div
+        className="bg-background border border-border rounded-lg shadow-xl p-5 max-w-2xl w-full mx-4 text-sm max-h-[90vh] overflow-y-auto"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-labelledby="national-team-calc-title"
+      >
+        <div className="flex items-center justify-between mb-3 gap-3">
+          <h3 id="national-team-calc-title" className="font-semibold text-base">
+            泛国家队净申赎：计算方法
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-muted-foreground hover:text-foreground text-xl leading-none"
+            aria-label="关闭"
+          >
+            ×
+          </button>
+        </div>
+        <div className="space-y-4 text-muted-foreground leading-relaxed">
+          <p className="text-xs">
+            金额在库里是元，页面除以 1 亿后显示为亿元，汇总卡片保留 1 位小数。
+            红为净申购或规模上升，绿为净赎回或规模下降。
+          </p>
+
+          <div className="space-y-1.5">
+            <p className="font-semibold text-foreground">① 观察池</p>
+            <p>
+              基金名称命中沪深300ETF、上证50ETF、中证500ETF、中证1000ETF、科创50ETF、中证A500ETF / A500ETF、中证A50ETF / A50ETF / 中国A50ETF。
+              名称里再出现增强、成长、价值、红利、ESG、现金流、低波、等权、沪港深、创业板、联接、QDII，或跨境、商品、债券等主题，则剔除。
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="font-semibold text-foreground">② 单只 ETF</p>
+            <p>份额用交易所披露。当日价格优先用净值，没有净值时用收盘价。没有上一交易日份额的首日不计入净申赎。</p>
+            <Formula>{`当日规模 = 份额 × 当日价格
+当日净申赎 = (当日份额 − 上一交易日份额) × 当日价格`}</Formula>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="font-semibold text-foreground">③ 观察池当日</p>
+            <Formula>{`净申赎 = Σ 各 ETF 当日净申赎
+总规模 = Σ 各 ETF 当日规模
+规模变动 = 当日总规模 − 上一交易日总规模
+规模环比 = 规模变动 / 上一交易日总规模 × 100%`}</Formula>
+            <p className="text-xs">
+              净申赎只反映份额变化。规模变动还包含净值涨跌，所以这两个数通常不相等。
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="font-semibold text-foreground">④ 图上三档柱子</p>
+            <ul className="list-disc list-inside text-xs space-y-1">
+              <li>净申赎估算：柱 = 当日净申赎（亿元）</li>
+              <li>柱状口径：柱 = 规模变动（亿元）</li>
+              <li>规模环比：柱 = 规模环比（%）</li>
+            </ul>
+            <p className="text-xs">
+              青绿线是总规模（右轴，亿元）。上证指数、沪深300、中证1000 用当前图表窗口里第一个非零收盘价做分母，起点记为 1，只用于对照走势，不参与金额计算。
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="font-semibold text-foreground">⑤ 上方六张汇总卡</p>
+            <p>
+              只加总所选起止日期里、当日净申赎有值的交易日。按当天整池净额的正负归类，不是把每只 ETF 的申购和赎回分开再加总。同一天里有的 ETF 在申购、有的在赎回，卡片只看加总后的净额落在哪一边。
+            </p>
+            <Formula>{`当前区间 = 净申赎合计 = Σ 每日净申赎
+申购额合计 = 净额 > 0 的那些天的净申赎之和
+赎回额合计 = 净额 < 0 的那些天的 |净申赎| 之和
+申赎总额 = 申购额合计 + 赎回额合计
+日均净额 = 净申赎合计 / 有效交易日数`}</Formula>
+            <p className="text-xs">
+              因此申购额合计 − 赎回额合计 = 净申赎合计，申购额合计 + 赎回额合计 = 申赎总额。
+              「申购日 / 赎回日」是净额为正、为负的交易日个数；「最大单日」是区间内单日净申赎最大或最负的那一天。
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
   )
 }
