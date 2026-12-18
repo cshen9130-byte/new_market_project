@@ -1,8 +1,8 @@
 {
-  "versionCode": 4,
-  "versionName": "1.0.3",
-  "notes": "修复保证金接近零时漏记整户，并修正刷新写入的账户。",
+  "versionCode": 6,
+  "versionName": "1.0.5",
+  "notes": "增加板块持仓和品种持仓。",
   "url": "https://8.154.33.143/app/desk/mom-live-setup.exe",
-  "size": 28346532,
-  "sha256": "c33106baa4f5bbfc81478c436f8e60c84bb8ca7cbe32a66b84400f25867f31db"
+  "size": 28395454,
+  "sha256": "ba64e9d120a4a27bc19d02e16b596db7aea3fa289ee94b8c1d88efbeeb9c70c5"
 }
