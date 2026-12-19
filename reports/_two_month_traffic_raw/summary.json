@@ -1,0 +1,25 @@
+{
+  "lines_scanned": 1128177,
+  "hits_in_week": 1128177,
+  "product_hits": 1065214,
+  "page_hits": 87749,
+  "unique_ips": 2481,
+  "bytes_in_week": 36399626836,
+  "kind": {
+    "page": 87749,
+    "api": 974732,
+    "heartbeat": 24869,
+    "static": 20800,
+    "probe": 9954,
+    "admin": 1291,
+    "login": 1442,
+    "other": 7340
+  },
+  "first_ts": "2026-12-05T00:02:12+08:00",
+  "last_ts": "2026-12-19T15:38:35+08:00",
+  "timezone": "Asia/Shanghai",
+  "since": "2026-12-05",
+  "until": "2026-12-19",
+  "http_source": "/var/log/nginx/access.log + rotated access.log.*",
+  "login_source": "public.auth_login_history"
+}
