@@ -32,6 +32,37 @@ export function resolveRebuildCsvPath(): string | null {
   return existsSync(csv) ? csv : null
 }
 
+export function resolveRebuildOutputDir(): string | null {
+  const candidates: string[] = []
+  const env = (process.env.ALL_WEATHER_DIR ?? "").trim()
+  if (env) candidates.push(env)
+  const root = resolveAllWeatherDir()
+  if (root) candidates.push(root)
+  const csvOverride = (process.env.CI011001_REBUILD_CSV ?? "").trim()
+  if (csvOverride) candidates.push(path.dirname(csvOverride), path.dirname(path.dirname(csvOverride)))
+  candidates.push(
+    "D:\\coding\\all_weather\\国泰海通全天候指数\\rebuild_index",
+    "D:\\coding\\all_weather",
+    path.join(process.cwd(), "..", "all_weather"),
+    "/root/all_weather",
+    "/root/coding/all_weather",
+  )
+  const seen = new Set<string>()
+  for (const dir of candidates) {
+    if (!dir || seen.has(dir)) continue
+    seen.add(dir)
+    const out = path.basename(dir) === "output_ci011001" ? dir : path.join(dir, "output_ci011001")
+    if (
+      existsSync(path.join(out, "weights_daily.csv")) &&
+      existsSync(path.join(out, "weights_rebalance.csv")) &&
+      existsSync(path.join(out, "rebuild_index_levels.csv"))
+    ) {
+      return out
+    }
+  }
+  return null
+}
+
 export function parseRebuildIndexLevelsCsv(text: string): Ci011001Point[] {
   const points: Ci011001Point[] = []
   for (const rawLine of text.split(/\r?\n/)) {

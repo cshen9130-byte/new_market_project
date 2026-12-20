@@ -10,8 +10,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts"
-import { Loader2 } from "lucide-react"
+import { Download, Loader2 } from "lucide-react"
 import { authService } from "@/lib/auth"
+import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 
 type IndexPoint = { date: string; value: number }
@@ -106,6 +107,39 @@ export function AllWeatherIndexChart() {
   const [range, setRange] = useState<RangeId>("all")
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [downloading, setDownloading] = useState(false)
+  const [downloadError, setDownloadError] = useState<string | null>(null)
+
+  async function downloadWorkbook() {
+    setDownloading(true)
+    setDownloadError(null)
+    try {
+      const res = await fetch("/api/all-weather/index-export", {
+        headers: authHeaders(),
+        cache: "no-store",
+      })
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null)
+        throw new Error(payload?.error || "下载失败")
+      }
+      const blob = await res.blob()
+      const disposition = res.headers.get("Content-Disposition") || ""
+      const utfName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+      const fileName = utfName ? decodeURIComponent(utfName) : "全天候指数_CI011001_每日仓位调仓与净值.xlsx"
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = fileName
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      setDownloadError(e instanceof Error ? e.message : "下载失败")
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -163,21 +197,38 @@ export function AllWeatherIndexChart() {
             <div className="text-xs text-slate-400">{latest.date}</div>
           </div>
         )}
-        <div className="flex rounded-md border border-slate-200 bg-slate-50 p-0.5">
-          {RANGES.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setRange(item.id)}
-              className={`rounded px-2.5 py-1 text-xs ${
-                range === item.id ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void downloadWorkbook()}
+            disabled={downloading || loading || points.length < 2}
+          >
+            {downloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            {downloading ? "正在导出…" : "下载 Excel"}
+          </Button>
+          <div className="flex rounded-md border border-slate-200 bg-slate-50 p-0.5">
+            {RANGES.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setRange(item.id)}
+                className={`rounded px-2.5 py-1 text-xs ${
+                  range === item.id ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
+      {downloadError && (
+        <div className="mb-3 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          {downloadError}
+        </div>
+      )}
 
       {loading ? (
         <div className="flex h-[calc(100vh-14rem)] min-h-[28rem] items-center justify-center text-sm text-slate-500">
