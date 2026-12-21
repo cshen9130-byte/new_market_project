@@ -1,4 +1,4 @@
-import { getNavFieldValue, filterNavRowsByFrequency, type NavRow, type BenchmarkPoint } from "./shared"
+import { getNavFieldValue, computeNavPctChange, filterNavRowsByFrequency, type NavRow, type BenchmarkPoint } from "./shared"
 import { computeFundNavMetrics } from "@/lib/fund-nav-metrics"
 import type { IntervalMetricValues } from "./IntervalMetricsTable"
 
@@ -84,6 +84,42 @@ export function buildBenchmarkPctChangesByDate(
   rows.forEach((row, index) => {
     out.set(row.price_date, changes[index] ?? null)
   })
+  return out
+}
+
+/** One-period excess from the same fund/benchmark 涨跌幅 used on that NAV row. */
+export function periodExcessPct(
+  fundPeriodReturn: number | null,
+  benchmarkPeriodReturn: number | null,
+  excessByDivision = false,
+): number | null {
+  if (fundPeriodReturn === null || benchmarkPeriodReturn === null) return null
+  if (!Number.isFinite(fundPeriodReturn) || !Number.isFinite(benchmarkPeriodReturn)) return null
+  if (excessByDivision) {
+    const benchFactor = 1 + benchmarkPeriodReturn / 100
+    if (benchFactor === 0) return null
+    const excess = ((1 + fundPeriodReturn / 100) / benchFactor - 1) * 100
+    return Number.isFinite(excess) ? +excess.toFixed(4) : null
+  }
+  return +(fundPeriodReturn - benchmarkPeriodReturn).toFixed(4)
+}
+
+/**
+ * Excess 涨跌幅 on the same dates and frequency as `rows`.
+ * Chart sampling must not feed this map: a long daily table still needs a daily excess.
+ */
+export function buildExcessPctChangesByDate(
+  rows: NavRow[],
+  navType: string,
+  benchmarkSeries: BenchmarkPoint[],
+  excessByDivision = false,
+): Map<string, number | null> {
+  const benchChanges = buildBenchmarkPctChangesByDate(rows, benchmarkSeries)
+  const out = new Map<string, number | null>()
+  for (const row of rows) {
+    const fundChg = computeNavPctChange(rows, navType, row.price_date)
+    out.set(row.price_date, periodExcessPct(fundChg, benchChanges.get(row.price_date) ?? null, excessByDivision))
+  }
   return out
 }
 

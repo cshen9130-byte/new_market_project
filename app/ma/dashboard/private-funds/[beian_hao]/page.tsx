@@ -46,7 +46,7 @@ import { FundAccountComparePanel } from "./components/FundAccountComparePanel"
 import { ShareClassNavBanner } from "./components/ShareClassNavBanner"
 import { DrawdownCalcHelpButton } from "./components/DrawdownCalcHelpButton"
 import { amacFundUrl } from "@/lib/amac-urls"
-import { buildBenchmarkPctChangesByDate, buildDrawdownChartData, dateToUtcTs, geometricExcessPct, resampleNavRowsForChart, type NavChartPoint, type ReturnLabelMode } from "./components/performanceChartUtils"
+import { buildBenchmarkPctChangesByDate, buildDrawdownChartData, buildExcessPctChangesByDate, dateToUtcTs, geometricExcessPct, resampleNavRowsForChart, type NavChartPoint, type ReturnLabelMode } from "./components/performanceChartUtils"
 import { NavChartSeriesLegend, NavPerformanceEChart } from "./components/NavPerformanceEChart"
 import { DrawdownSeriesLegend, DynamicDrawdownChart } from "./components/DynamicDrawdownChart"
 import { resolveFundDisplayLabel } from "@/lib/fund-display-name"
@@ -1473,10 +1473,11 @@ export default function PrivateFundDetailPage() {
   const benchmarkLabel = getBenchmarkLabel(appliedBench)
 
   const excessChgByDate = useMemo(() => {
-    const m = new Map<string, number | null>()
-    for (const point of activeChartData) m.set(point.date, point.excessPeriodReturn)
-    return m
-  }, [activeChartData])
+    if (!appliedBench || !benchmarkData.length || !filteredNavRows.length) {
+      return new Map<string, number | null>()
+    }
+    return buildExcessPctChangesByDate(filteredNavRows, filterNavType, benchmarkData, excessByDivision)
+  }, [appliedBench, benchmarkData, excessByDivision, filterNavType, filteredNavRows])
 
   const benchmarkChgByDate = useMemo(() => {
     if (!appliedBench || !benchmarkData.length || !filteredNavRows.length) return undefined
