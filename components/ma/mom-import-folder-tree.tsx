@@ -23,6 +23,7 @@ export function MomRcImportFolderTree({ refreshKey }: { refreshKey: number }) {
   const [expandedFolder, setExpandedFolder] = useState<string | null>(null)
   const [folderFiles, setFolderFiles] = useState<Record<string, string[]>>({})
   const [loadingFolder, setLoadingFolder] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -76,23 +77,31 @@ export function MomRcImportFolderTree({ refreshKey }: { refreshKey: number }) {
 
   return (
     <Card className="border-border/60">
-      <CardHeader className="pb-2">
+      <CardHeader
+        className="pb-3 cursor-pointer select-none"
+        onClick={() => setOpen((v) => !v)}
+      >
         <CardTitle className="text-sm font-medium flex items-center gap-2">
           <FolderOpen className="h-4 w-4 text-amber-500" />
           03.投顾逐日-如川
           <span className="text-xs font-normal text-muted-foreground">如川套利</span>
-          {folders.length > 0 && (
-            <a
-              href="/ma/api/mom-analysis/data-import/download-folder?root=rc&all=1"
-              download="03.投顾逐日-如川.zip"
-              className="ml-auto text-muted-foreground hover:text-foreground transition-colors"
-              title="下载全部文件 (.zip)"
-            >
-              <ArrowDownToLine className="h-3.5 w-3.5" />
-            </a>
-          )}
+          <div className="ml-auto flex items-center gap-2">
+            {folders.length > 0 && (
+              <a
+                href="/ma/api/mom-analysis/data-import/download-folder?root=rc&all=1"
+                download="03.投顾逐日-如川.zip"
+                className="text-muted-foreground hover:text-foreground transition-colors"
+                title="下载全部文件 (.zip)"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5" />
+              </a>
+            )}
+            <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
+          </div>
         </CardTitle>
       </CardHeader>
+      {open && (
       <CardContent className="p-0">
         <div>
           {isLoading ? (
@@ -169,6 +178,7 @@ export function MomRcImportFolderTree({ refreshKey }: { refreshKey: number }) {
           )}
         </div>
       </CardContent>
+      )}
     </Card>
   )
 }

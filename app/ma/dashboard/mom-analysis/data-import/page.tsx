@@ -100,6 +100,7 @@ export default function DataImportPage() {
   const [showEtlLog, setShowEtlLog] = useState(false)
   const [autoFollowLog, setAutoFollowLog] = useState(true)
   const [showXlsxUpload, setShowXlsxUpload] = useState(false)
+  const [showMomImportTree, setShowMomImportTree] = useState(false)
   const [etlCompleteDialog, setEtlCompleteDialog] = useState<{
     status: "success" | "error" | "timeout"
     description: string
@@ -1422,20 +1423,28 @@ export default function DataImportPage() {
 
       {/* File Explorer */}
       <Card className="border-border/60">
-        <CardHeader className="pb-2">
+        <CardHeader
+          className="pb-3 cursor-pointer select-none"
+          onClick={() => setShowMomImportTree((v) => !v)}
+        >
           <CardTitle className="text-sm font-medium flex items-center gap-2">
             <FolderOpen className="h-4 w-4 text-amber-500" />
             03.投顾逐日
-            <a
-              href="/ma/api/mom-analysis/data-import/download-folder?all=1"
-              download="03.投顾逐日.zip"
-              className="ml-auto text-muted-foreground hover:text-foreground transition-colors"
-              title="下载全部文件 (.zip)"
-            >
-              <ArrowDownToLine className="h-3.5 w-3.5" />
-            </a>
+            <div className="ml-auto flex items-center gap-2">
+              <a
+                href="/ma/api/mom-analysis/data-import/download-folder?all=1"
+                download="03.投顾逐日.zip"
+                className="text-muted-foreground hover:text-foreground transition-colors"
+                title="下载全部文件 (.zip)"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5" />
+              </a>
+              <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform ${showMomImportTree ? "rotate-180" : ""}`} />
+            </div>
           </CardTitle>
         </CardHeader>
+        {showMomImportTree && (
         <CardContent className="p-0">
           <div>
             {isLoading ? (
@@ -1512,6 +1521,7 @@ export default function DataImportPage() {
             )}
           </div>
         </CardContent>
+        )}
       </Card>
 
       <MomRcImportFolderTree refreshKey={importTreeRefresh} />
