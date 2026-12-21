@@ -2,7 +2,14 @@ import { mkdtempSync, writeFileSync } from "fs"
 import os from "os"
 import path from "path"
 import { describe, expect, it } from "vitest"
-import { buildCi011001ExportWorkbook, loadCi011001ExportPayload } from "@/lib/server/ci011001-export"
+import {
+  buildCi011001ExportWorkbook,
+  completedRebalanceDates,
+  inferRefreshDates,
+  loadCi011001ExportPayload,
+  monthStillOpenAfter,
+  positionEventLabel,
+} from "@/lib/server/ci011001-export"
 
 function writeFixture(): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "ci011001-export-"))
@@ -53,5 +60,38 @@ describe("ci011001 export workbook", () => {
     expect(wb.SheetNames).toEqual(["说明", "每日净值", "每日仓位", "调仓"])
     const nav = XLSX.utils.sheet_to_json<Record<string, string>>(wb.Sheets["每日净值"]!)
     expect(nav[1]?.["指数点位"]).toBeTruthy()
+  })
+
+  it("does not treat an unfinished month as a rebalance day", () => {
+    expect(monthStillOpenAfter("2026-12-18")).toBe(true)
+    expect(monthStillOpenAfter("2026-11-30")).toBe(false)
+    expect(monthStillOpenAfter("2026-10-30")).toBe(false)
+    expect(completedRebalanceDates(["2026-10-30", "2026-11-30", "2026-12-18"], "2026-12-18")).toEqual([
+      "2026-10-30",
+      "2026-11-30",
+    ])
+  })
+
+  it("marks mid-month restore days when the close book changed", () => {
+    const dates = [
+      "2026-10-30",
+      "2026-11-02",
+      "2026-11-03",
+      "2026-11-04",
+      "2026-11-05",
+      "2026-11-06",
+      "2026-11-09",
+      "2026-11-10",
+      "2026-11-11",
+      "2026-11-12",
+      "2026-11-13",
+      "2026-12-18",
+    ]
+    expect(inferRefreshDates(dates, ["2026-10-30"])).toEqual(["2026-11-13"])
+    const prev = { date: "2026-11-12", CASH: -0.50, CN_EQ: 0, US_EQ: 0, BOND: 1.51, GOLD: 0, CU: 0, OIL: 0.03 }
+    const cur = { date: "2026-11-13", CASH: -0.54, CN_EQ: 0.039, US_EQ: 0, BOND: 1.50, GOLD: 0, CU: 0, OIL: 0.03 }
+    expect(positionEventLabel("2026-11-13", new Set(["2026-10-30"]), new Set(["2026-11-13"]), prev, cur)).toBe("月中回补")
+    expect(positionEventLabel("2026-12-18", new Set(["2026-11-30"]), new Set(["2026-12-14"]), cur, cur)).toBe("")
+    expect(positionEventLabel("2026-11-30", new Set(["2026-11-30"]), new Set(), prev, cur)).toBe("是")
   })
 })

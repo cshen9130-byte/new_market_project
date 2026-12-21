@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "fs"
 import path from "path"
-import { shanghaiTodayIsoDate } from "@/lib/server/china-trading-calendar"
+import { isChinaTradingDay, shanghaiTodayIsoDate } from "@/lib/server/china-trading-calendar"
 import {
   loadCi011001RebuildPrices,
   readRebuildModelName,
@@ -48,7 +48,11 @@ export type Ci011001ExportPayload = {
   official: Map<string, number>
   weights: WeightRow[]
   rebalances: RebalanceRow[]
+  refreshes: string[]
 }
+
+const REFRESH_EVERY_N = 10
+const BOOK_CHANGE_EPS = 1e-8
 
 function num(value: string | undefined): number | null {
   if (value == null || value === "") return null
@@ -106,6 +110,15 @@ function parseWeights(table: CsvTable): WeightRow[] {
   return rows
 }
 
+function parseRefreshDates(table: CsvTable): string[] {
+  const dates: string[] = []
+  for (const row of table.rows) {
+    const date = row.date || ""
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) dates.push(date)
+  }
+  return dates
+}
+
 function parseRebalances(table: CsvTable): RebalanceRow[] {
   const rows: RebalanceRow[] = []
   for (const row of table.rows) {
@@ -137,6 +150,7 @@ export function loadCi011001ExportPayload(outputDir: string, nav: Ci011001Point[
   if (!existsSync(weightsPath) || !existsSync(rebalancePath)) {
     throw new Error("重建仓位或调仓文件不存在")
   }
+  const refreshPath = path.join(outputDir, "weights_refresh.csv")
   const equityPath = path.join(outputDir, "rebuild_equity.csv")
   const officialPath = path.join(outputDir, "official_index.csv")
   return {
@@ -146,7 +160,70 @@ export function loadCi011001ExportPayload(outputDir: string, nav: Ci011001Point[
     official: existsSync(officialPath) ? seriesMap(readCsvFile(officialPath), "CI011001") : new Map(),
     weights: parseWeights(readCsvFile(weightsPath)),
     rebalances: parseRebalances(readCsvFile(rebalancePath)),
+    refreshes: existsSync(refreshPath) ? parseRefreshDates(readCsvFile(refreshPath)) : [],
   }
+}
+
+function addUtcDays(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number)
+  return new Date(Date.UTC(y!, m! - 1, d! + days)).toISOString().slice(0, 10)
+}
+
+/** True when a later A-share session still remains in the same calendar month. */
+export function monthStillOpenAfter(isoDate: string): boolean {
+  const day = isoDate.slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false
+  const [y, m] = day.split("-").map(Number)
+  const lastCalendarDay = new Date(Date.UTC(y!, m!, 0)).getUTCDate()
+  for (let cursor = addUtcDays(day, 1); cursor.slice(0, 7) === day.slice(0, 7); cursor = addUtcDays(cursor, 1)) {
+    if (Number(cursor.slice(8, 10)) > lastCalendarDay) break
+    if (isChinaTradingDay(cursor)) return true
+  }
+  return false
+}
+
+export function completedRebalanceDates(rebalanceDates: string[], lastWeightDate: string | undefined): string[] {
+  if (!rebalanceDates.length) return []
+  const lastReb = rebalanceDates[rebalanceDates.length - 1]
+  if (lastWeightDate && lastReb === lastWeightDate && monthStillOpenAfter(lastReb)) {
+    return rebalanceDates.slice(0, -1)
+  }
+  return rebalanceDates
+}
+
+export function inferRefreshDates(weightDates: string[], rebalanceDates: Iterable<string>, everyN = REFRESH_EVERY_N): string[] {
+  const reb = new Set(rebalanceDates)
+  const out: string[] = []
+  let since = 0
+  for (const date of weightDates) {
+    if (reb.has(date)) {
+      since = 0
+      continue
+    }
+    since += 1
+    if (since >= everyN) {
+      out.push(date)
+      since = 0
+    }
+  }
+  return out
+}
+
+function closeBookChanged(prev: WeightRow | undefined, cur: WeightRow): boolean {
+  if (!prev) return true
+  return ASSET_KEYS.some((key) => Math.abs((prev[key] ?? 0) - (cur[key] ?? 0)) > BOOK_CHANGE_EPS)
+}
+
+export function positionEventLabel(
+  date: string,
+  rebDates: Set<string>,
+  refreshDates: Set<string>,
+  prev: WeightRow | undefined,
+  cur: WeightRow,
+): string {
+  if (rebDates.has(date)) return "是"
+  if (refreshDates.has(date) && closeBookChanged(prev, cur)) return "月中回补"
+  return ""
 }
 
 function headerStyle() {
@@ -224,8 +301,20 @@ export async function buildCi011001ExportWorkbook(payload: Ci011001ExportPayload
   const first = payload.nav[0]!
   const last = payload.nav[payload.nav.length - 1]!
   const lastWeight = payload.weights[payload.weights.length - 1]!
-  const rebDates = new Set(payload.rebalances.map((row) => row.date))
+  const completedRebDates = completedRebalanceDates(
+    payload.rebalances.map((row) => row.date),
+    lastWeight.date,
+  )
+  const rebDates = new Set(completedRebDates)
+  const refreshSource = payload.refreshes.length
+    ? payload.refreshes
+    : inferRefreshDates(
+        payload.weights.map((row) => row.date),
+        rebDates,
+      )
+  const refreshDates = new Set(refreshSource.filter((date) => !rebDates.has(date)))
   const weightByDate = new Map(payload.weights.map((row) => [row.date, row]))
+  const completedRebalances = payload.rebalances.filter((row) => rebDates.has(row.date))
 
   const noteRows: Array<Array<string | number>> = [
     ["项目", "内容"],
@@ -236,7 +325,9 @@ export async function buildCi011001ExportWorkbook(payload: Ci011001ExportPayload
     ["终点", `${last.date}  ${last.value.toFixed(2)}`],
     ["交易日数", payload.nav.length],
     ["每日仓位行数", payload.weights.length],
-    ["调仓次数", payload.rebalances.length],
+    ["调仓次数", completedRebalances.length],
+    ["是否调仓日", "「是」表示当月最后一个交易日的完整调仓。当月尚未结束时，最后一个已有交易日不算调仓日。"],
+    ["月中回补", "月末完整调仓之外，每 10 个交易日做一次回补。收盘仓位因此变化时，「每日仓位」记为月中回补。"],
     ["资产", "现金、中国权益、美国权益、中国债券、黄金、有色金属、能源"],
     ["每日仓位口径", "当日收盘后的实际持仓权重。风险资产权重合计可以大于 1，现金可以为负，表示使用了杠杆。"],
     ["收益对应关系", "当日收益由上一交易日收盘仓位产生。调仓发生在当日收益结算之后，所以调仓日当天的收益仍按调仓前仓位计算。"],
@@ -266,6 +357,7 @@ export async function buildCi011001ExportWorkbook(payload: Ci011001ExportPayload
     "风险资产合计",
     "是否调仓日",
   ]]
+  let prevWeight: WeightRow | undefined
   for (const row of payload.weights) {
     const risk = row.CN_EQ + row.US_EQ + row.BOND + row.GOLD + row.CU + row.OIL
     posRows.push([
@@ -278,8 +370,9 @@ export async function buildCi011001ExportWorkbook(payload: Ci011001ExportPayload
       row.CU,
       row.OIL,
       risk,
-      rebDates.has(row.date) ? "是" : "",
+      positionEventLabel(row.date, rebDates, refreshDates, prevWeight, row),
     ])
+    prevWeight = row
   }
 
   const rebRows: Array<Array<string | number | null>> = [[
@@ -302,7 +395,7 @@ export async function buildCi011001ExportWorkbook(payload: Ci011001ExportPayload
     "收盘_有色金属",
     "收盘_能源",
   ]]
-  for (const row of payload.rebalances) {
+  for (const row of completedRebalances) {
     const live = weightByDate.get(row.date)
     rebRows.push([
       row.date,
