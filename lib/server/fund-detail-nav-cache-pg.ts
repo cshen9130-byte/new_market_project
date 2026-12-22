@@ -7,7 +7,11 @@
  */
 
 import { query } from "@/lib/db"
-import type { LegacyNavRow } from "@/lib/server/email-nav-query"
+import {
+  seriesHasStrayTailHole,
+  seriesTipBeforeLongHole,
+  type LegacyNavRow,
+} from "@/lib/server/email-nav-query"
 import type { ListCacheFundHeader } from "@/lib/server/fund-detail-fast-path"
 import { loadManagedProductNavSeed } from "@/lib/server/managed-product-nav-seed"
 
@@ -184,6 +188,31 @@ export function detailNavCacheCoversTeamDates(
     cached.nav_series.map((row) => String(row.price_date ?? "").slice(0, 10)),
   )
   return needed.every((date) => have.has(date))
+}
+
+/**
+ * A cached chart that jumps from the team tip to one later 火富牛 date is stale
+ * when private_fund_nav already has the weeks in between (SZX461).
+ */
+export async function detailCacheMissesFof99InsideStrayTail(
+  beianHao: string | null | undefined,
+  series: LegacyNavRow[],
+): Promise<boolean> {
+  const code = (beianHao ?? "").trim().toUpperCase()
+  if (!code || !seriesHasStrayTailHole(series)) return false
+  const holeStart = seriesTipBeforeLongHole(series)
+  const last = series[series.length - 1]?.price_date.slice(0, 10) ?? ""
+  if (!holeStart || !last || holeStart >= last) return false
+  const rows = await query<{ ok: number }>(
+    `SELECT 1 AS ok
+     FROM private_fund_nav
+     WHERE UPPER(BTRIM(beian_hao)) = $1
+       AND price_date > $2::date
+       AND price_date < $3::date
+     LIMIT 1`,
+    [code, holeStart, last],
+  ).catch(() => [] as { ok: number }[])
+  return rows.length > 0
 }
 
 export async function getDetailNavCache(

@@ -29,6 +29,7 @@ import {
   type ListCacheFundHeader,
 } from "@/lib/server/fund-detail-fast-path"
 import {
+  detailCacheMissesFof99InsideStrayTail,
   detailNavCacheCoversTeamDates,
   detailNavCacheMatchesSeed,
   getDetailNavCache,
@@ -517,11 +518,15 @@ export async function GET(
       : []
     const memoryListTip = (memoryListTipRows[0]?.latest_nav_date ?? "").slice(0, 10)
     const memoryCoversListTip = !memoryListTip || navSeriesTipDate(memorySeries) >= memoryListTip
+    const memoryMissesFof99Hole = memorySeries.length > 0
+      ? await detailCacheMissesFof99InsideStrayTail(cacheKey, memorySeries)
+      : false
     if (
       cachedDetail
       && memorySeries.length > 0
       && memoryCoversTeam
       && memoryCoversListTip
+      && !memoryMissesFof99Hole
       && detailNavCacheMatchesSeed({ nav_series: memorySeries }, cacheKey)
     ) {
       const body = sanitizeDetailBody(cachedDetail as Parameters<typeof sanitizeDetailBody>[0])
@@ -769,6 +774,9 @@ export async function GET(
         : listHeader
     }
     const pgCached = await navCachePromise
+    const pgMissesFof99Hole = pgCached != null
+      ? await detailCacheMissesFof99InsideStrayTail(routeBeianHao, pgCached.nav_series)
+      : false
     const pgCacheHit =
       pgCached != null
       && isDetailNavCacheFresh(pgCached, listHeader, privateListTip)
@@ -776,6 +784,7 @@ export async function GET(
         pgCached,
         teamManualPoints.map((point) => point.nav_date),
       )
+      && !pgMissesFof99Hole
       && detailNavCacheMatchesSeed(pgCached, routeBeianHao)
 
     const [strategyL3Rows, type6StrategyRows, navSeriesRaw, amacResolved, teamBenchmark, manualOperationDate] = await Promise.all([

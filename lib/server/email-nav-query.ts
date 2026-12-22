@@ -4047,10 +4047,11 @@ export function mergeLegacyWithTeamNav(
 /**
  * Manual team NAV stays authoritative through its last date.
  * Email after that tip still extends the series (BUK40A: team stops 2026-08-03,
- * 虚拟计提净值表 continues through the 2026-08-28 dividend). Dates inside the
- * team window are not replaced.
+ * 虚拟计提净值表 continues through the 2026-08-28 dividend). 火富牛 after that
+ * tip fills dates email does not have (SZX461 weekly FundMultiPrice). Dates
+ * inside the team window are not replaced.
  */
-function seriesTipBeforeLongHole(series: LegacyNavRow[]): string {
+export function seriesTipBeforeLongHole(series: LegacyNavRow[]): string {
   const dates = [...new Set(series.map((row) => row.price_date.slice(0, 10)))].sort()
   if (dates.length === 0) return ""
   const gaps: Array<{ index: number; days: number }> = []
@@ -4076,6 +4077,14 @@ function seriesTipBeforeLongHole(series: LegacyNavRow[]): string {
     if (gap.days > median * 2 && gap.days > median + 14) return dates[gap.index - 1]
   }
   return dates[dates.length - 1]
+}
+
+/** True when 1–3 points sit after a long hole and must not count as a continuous tip. */
+export function seriesHasStrayTailHole(series: LegacyNavRow[]): boolean {
+  if (series.length < 2) return false
+  const tip = seriesTipBeforeLongHole(series)
+  const last = series[series.length - 1]?.price_date.slice(0, 10) ?? ""
+  return Boolean(tip && last && tip < last)
 }
 
 /**
@@ -4256,6 +4265,57 @@ export function appendEmailAfterSeriesTip(
   if (later.length === 0) return series
   const kept = series.filter((row) => row.price_date.slice(0, 10) <= tip)
   return mergeNavSeriesWithEmail(kept, later, fundContext)
+}
+
+/**
+ * 火富牛 after a stopped team / email tip fills the chart.
+ * Team and email dates already on the series stay. 火富牛 is not written into
+ * the team window (SZJ909). A later unit that is far from the tip is another
+ * share class and is left off.
+ */
+export function appendFof99AfterSeriesTip(
+  series: LegacyNavRow[],
+  legacyRows: LegacyNavRow[],
+  fundContext?: FundNavSeriesContext | null,
+  afterDate?: string | null,
+): LegacyNavRow[] {
+  const fofRows = legacyRows.filter((row) => row.legacy_origin === "fof99")
+  if (fofRows.length === 0 || series.length === 0) return series
+  const tip = (afterDate ?? "").slice(0, 10) || seriesTipBeforeLongHole(series)
+  if (!tip) return series
+  const have = new Set(series.map((row) => row.price_date.slice(0, 10)))
+  const later = fofRows
+    .filter((row) => {
+      const date = row.price_date.slice(0, 10)
+      return date > tip && !have.has(date)
+    })
+    .sort((a, b) => a.price_date.localeCompare(b.price_date))
+  if (later.length === 0) return series
+
+  const tipRow = [...series]
+    .filter((row) => row.price_date.slice(0, 10) <= tip)
+    .sort((a, b) => a.price_date.localeCompare(b.price_date))
+    .at(-1)
+  const tipUnit = tipRow ? parseOptionalNav(tipRow.nav) : null
+  const firstUnit = parseOptionalNav(later[0]?.nav)
+  if (
+    tipUnit != null
+    && tipUnit > 0
+    && firstUnit != null
+    && (firstUnit < tipUnit * 0.85 || firstUnit > tipUnit * 1.15)
+  ) {
+    return series
+  }
+
+  const points: EmailNavPoint[] = later.map((row) => ({
+    price_date: row.price_date.slice(0, 10),
+    nav: row.nav,
+    cumulative_nav: row.cum_nav_withdrawal || row.nav,
+    adjusted_nav: row.cumulative_nav || row.cum_nav_withdrawal || row.nav,
+    trust_file_nav: true,
+    source: "fof99",
+  }))
+  return mergeNavSeriesWithEmail(series, points, fundContext)
 }
 
 /** Return rows where adj >= cum >= unit is violated (empty = OK). */

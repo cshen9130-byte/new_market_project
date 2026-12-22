@@ -5,6 +5,8 @@ import {
   loadPrivateFundLegacyNavRows,
   mergeLegacyWithTeamNav,
   appendEmailAfterSeriesTip,
+  appendFof99AfterSeriesTip,
+  seriesTipBeforeLongHole,
   mergeNavSeriesWithEmail,
   recomputeNavPriceChanges,
   shouldPreferValuationHistoryOverEmailNav,
@@ -278,8 +280,10 @@ async function loadMergedNavRows(
         base = mergeLegacyWithTeamNav(base, seedBackfill, fundContext)
       }
       const teamMerged = mergeLegacyWithTeamNav(base, teamSeries, fundContext)
+      const teamTip = seriesTipBeforeLongHole(teamMerged)
+      const withEmail = appendEmailAfterSeriesTip(teamMerged, emailRows, fundContext)
       return applyFundNavCorrectionToLegacyRows(
-        appendEmailAfterSeriesTip(teamMerged, emailRows, fundContext),
+        appendFof99AfterSeriesTip(withEmail, legacyNoType6, fundContext, teamTip),
         fundContext,
       )
     }

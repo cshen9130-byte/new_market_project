@@ -10,8 +10,10 @@ import {
 export { isPlausibleRiskRatio, MAX_PLAUSIBLE_RISK_RATIO }
 import { isChinaTradingDay } from "@/lib/server/china-trading-calendar"
 import {
+  appendFof99AfterSeriesTip,
   mergeLegacyWithTeamNav,
   mergeNavSeriesWithEmail,
+  seriesTipBeforeLongHole,
   type EmailNavPoint,
   type LegacyNavRow,
 } from "@/lib/server/email-nav-query"
@@ -58,7 +60,8 @@ export function buildTeamUnitOverlayAfterSeed(
  * Seed is authoritative through its last date; team/email may extend after that.
  * Post-seed email is merged against the seed base so cumulative/adj rechains from the
  * verified tail — never finalized in isolation (which loses unit/cum context).
- * Legacy rows within or after the seed window are dropped so corrupt DB points cannot leak in.
+ * Other platform rows within or after the seed window stay dropped. 火富牛 after
+ * the seed / team / email tip still fills later dates, same as a stopped manual series.
  */
 export function mergeManagedProductDetailNav(
   seedRows: LegacyNavRow[],
@@ -68,7 +71,13 @@ export function mergeManagedProductDetailNav(
 ): LegacyNavRow[] {
   if (seedRows.length === 0) {
     const teamRows = mergeNavSeriesWithEmail([], teamEmailPoints, fundContext)
-    return mergeLegacyWithTeamNav(legacyRows, teamRows, fundContext)
+    const teamMerged = mergeLegacyWithTeamNav(legacyRows, teamRows, fundContext)
+    return appendFof99AfterSeriesTip(
+      teamMerged,
+      legacyRows,
+      fundContext,
+      seriesTipBeforeLongHole(teamMerged),
+    )
   }
 
   const seedStart = seedRows[0].price_date
@@ -81,7 +90,13 @@ export function mergeManagedProductDetailNav(
     fundContext,
   )
 
-  return mergeNavSeriesWithEmail(seedBase, extensionPoints, fundContext)
+  const merged = mergeNavSeriesWithEmail(seedBase, extensionPoints, fundContext)
+  return appendFof99AfterSeriesTip(
+    merged,
+    legacyRows,
+    fundContext,
+    seriesTipBeforeLongHole(merged),
+  )
 }
 
 export type ManagedListNavPoint = {
