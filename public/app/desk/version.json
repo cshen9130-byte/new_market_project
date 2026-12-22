@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "1.0.6",
-  "notes": "量化交易恢复 rc20。保留板块持仓和品种持仓。",
+  "versionCode": 8,
+  "versionName": "1.0.7",
+  "notes": "融航路径会记住，并只读取所选风控端里的账户。",
   "url": "https://8.154.33.143/app/desk/mom-live-setup.exe",
-  "size": 28937456,
-  "sha256": "5fbd966b3816f8b4b0ad6173195e0b17f8d443ca601ccfd982a198c305778566"
+  "size": 28400090,
+  "sha256": "d02c4596b604262ee6e23635e5cdff28d23141333c1619c51089bbaff9d670a5"
 }
