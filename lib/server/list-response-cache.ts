@@ -14,6 +14,7 @@
  */
 
 const TTL_MS = 5 * 60 * 1000 // 5 minutes
+const MAX_ENTRIES = 64
 
 type CachedEntry = { body: unknown; ts: number }
 
@@ -116,7 +117,13 @@ export function setListResponseCache(key: string, body: unknown): void {
   for (const [k, v] of c) {
     if (now - v.ts > TTL_MS) c.delete(k)
   }
+  if (c.has(key)) c.delete(key)
   c.set(key, { body, ts: now })
+  while (c.size > MAX_ENTRIES) {
+    const oldest = c.keys().next().value
+    if (oldest == null) break
+    c.delete(oldest)
+  }
 }
 
 /**

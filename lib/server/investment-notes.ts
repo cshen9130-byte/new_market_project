@@ -189,6 +189,7 @@ type TrashedStoredNote = StoredNote & {
 }
 
 let notesFileCache: { mtimeMs: number; notes: StoredNote[] } | null = null
+let notesLiteCache: { mtimeMs: number; notes: StoredNote[] } | null = null
 let trashFileCache: { mtimeMs: number; notes: TrashedStoredNote[] } | null = null
 
 function toPublicNote(note: StoredNote): InvestmentNote {
@@ -203,8 +204,24 @@ function toLiteNote(note: InvestmentNote): InvestmentNote {
     ...note,
     content: "",
     contentPending: true,
-    hasBody: Boolean((note.content ?? "").trim()),
+    hasBody: note.hasBody ?? Boolean((note.content ?? "").trim()),
   }
+}
+
+function toLiteStoredNote(note: StoredNote): StoredNote {
+  return {
+    ...note,
+    content: "",
+    hasBody: note.hasBody ?? Boolean((note.content ?? "").trim()),
+  }
+}
+
+function rememberLiteNotes(mtimeMs: number, notes: StoredNote[]) {
+  notesLiteCache = { mtimeMs, notes: notes.map(toLiteStoredNote) }
+}
+
+function dropFullNotesCache() {
+  notesFileCache = null
 }
 
 function readAllNotes(): StoredNote[] {
@@ -212,6 +229,7 @@ function readAllNotes(): StoredNote[] {
   const file = storageFile()
   if (!existsSync(file)) {
     notesFileCache = null
+    notesLiteCache = null
     return []
   }
 
@@ -224,9 +242,40 @@ function readAllNotes(): StoredNote[] {
     const parsed = JSON.parse(raw)
     const notes = Array.isArray(parsed) ? parsed.map(normalizeNote) : []
     notesFileCache = { mtimeMs, notes }
+    rememberLiteNotes(mtimeMs, notes)
     return notes
   } catch {
     notesFileCache = null
+    notesLiteCache = null
+    return []
+  }
+}
+
+/** Listing does not need note bodies. Keep the 30MB notes.json parse off the heap. */
+function readLiteNotes(): StoredNote[] {
+  ensureStorageDir()
+  const file = storageFile()
+  if (!existsSync(file)) {
+    notesLiteCache = null
+    return []
+  }
+
+  try {
+    const mtimeMs = statSync(file).mtimeMs
+    if (notesLiteCache && notesLiteCache.mtimeMs === mtimeMs) {
+      return notesLiteCache.notes
+    }
+    if (notesFileCache && notesFileCache.mtimeMs === mtimeMs) {
+      rememberLiteNotes(mtimeMs, notesFileCache.notes)
+      return notesLiteCache?.notes ?? []
+    }
+    const raw = readFileSync(file, "utf-8")
+    const parsed = JSON.parse(raw)
+    const notes = Array.isArray(parsed) ? parsed.map(normalizeNote) : []
+    rememberLiteNotes(mtimeMs, notes)
+    return notesLiteCache?.notes ?? []
+  } catch {
+    notesLiteCache = null
     return []
   }
 }
@@ -236,10 +285,12 @@ function writeAllNotes(notes: StoredNote[]) {
   const file = storageFile()
   writeFileSync(file, JSON.stringify(notes), "utf-8")
   try {
-    notesFileCache = { mtimeMs: statSync(file).mtimeMs, notes }
+    const mtimeMs = statSync(file).mtimeMs
+    rememberLiteNotes(mtimeMs, notes)
   } catch {
-    notesFileCache = { mtimeMs: Date.now(), notes }
+    rememberLiteNotes(Date.now(), notes)
   }
+  dropFullNotesCache()
 }
 
 function isTrashExpired(deletedAt: string, nowMs = Date.now()): boolean {
@@ -333,13 +384,16 @@ export function getServerInvestmentNote(
   if (!safeId || !safeUserId) return null
 
   const note = readAllNotes().find((n) => n.id === safeId)
+  dropFullNotesCache()
   if (!note) return null
   if (!note.teamShared && note.creatorId !== safeUserId) return null
   return { ...toPublicNote(note), contentPending: false, hasBody: Boolean(note.content.trim()) }
 }
 
 export function listAllTeamSharedNotes(): InvestmentNote[] {
-  return readAllNotes().filter((n) => n.teamShared).map(toPublicNote)
+  const notes = readAllNotes().filter((n) => n.teamShared).map(toPublicNote)
+  dropFullNotesCache()
+  return notes
 }
 
 export function listServerInvestmentNotes(
@@ -350,19 +404,31 @@ export function listServerInvestmentNotes(
   const safeUserId = String(userId || "").trim()
   if (!safeUserId) return []
 
-  const notes = readAllNotes()
+  if (options?.includeContent) {
+    const notes = readAllNotes()
+    const filtered =
+      scope === "team"
+        ? notes.filter((n) => n.teamShared)
+        : notes.filter((n) => n.creatorId === safeUserId)
+    const publicNotes = filtered.map(toPublicNote)
+    dropFullNotesCache()
+    return publicNotes
+  }
+
+  const notes = readLiteNotes()
   const filtered =
     scope === "team"
       ? notes.filter((n) => n.teamShared)
       : notes.filter((n) => n.creatorId === safeUserId)
 
   const publicNotes = filtered.map(toPublicNote)
-  if (options?.includeContent) return publicNotes
-
   const hydrateId = String(options?.hydrateId || "").trim()
   if (!hydrateId) return publicNotes.map(toLiteNote)
 
-  return publicNotes.map((note) => (note.id === hydrateId ? note : toLiteNote(note)))
+  return publicNotes.map((note) => {
+    if (note.id !== hydrateId) return toLiteNote(note)
+    return getServerInvestmentNote(hydrateId, safeUserId) ?? toLiteNote(note)
+  })
 }
 
 function applyKbRelativePath(id: string, kbRelativePath: string | null) {
@@ -840,5 +906,6 @@ export async function backfillTeamNotesToKnowledgeBase(
     )
     if (result.kbRelativePath) synced += 1
   }
+  dropFullNotesCache()
   return synced
 }

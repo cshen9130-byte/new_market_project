@@ -478,6 +478,34 @@ cron.schedule("30 18 * * 1-5", () => {
     })()
   })
 
+  // Every 10 minutes: rebuild 数据概览 snapshots. next-server only reads them
+  // (RUN_BACKGROUND_JOBS=0), so a stale 策略平均净值 page cannot start a
+  // multi-minute NAV scan on the request path.
+  let opsSnapshotTickRunning = false
+  const runOpsSnapshotTick = () => {
+    if (opsSnapshotTickRunning) {
+      console.log("[ops-snapshot-10m] skipped: previous tick still running")
+      return
+    }
+    opsSnapshotTickRunning = true
+    void (async () => {
+      try {
+        if (process.platform === "win32" && (process.env.DATABASE_URL || "").includes(":5433/")) {
+          console.log("[ops-snapshot-10m] skipped: Windows next against tunneled production DB")
+          return
+        }
+        const { refreshOpsOverviewSnapshots } = await import("./ops-overview-snapshot-refresh")
+        await refreshOpsOverviewSnapshots()
+      } catch (e) {
+        console.error("[ops-snapshot-10m] scheduler error:", e)
+      } finally {
+        opsSnapshotTickRunning = false
+      }
+    })()
+  }
+  cron.schedule("*/10 * * * *", runOpsSnapshotTick)
+  runOpsSnapshotTick()
+
   // Every 10 minutes: drain queued contract-element extract jobs (LLM).
   // Upload API also kicks the runner; this catches leftovers when the web
   // process did not run background work (RUN_BACKGROUND_JOBS=0).

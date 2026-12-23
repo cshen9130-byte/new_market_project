@@ -1,7 +1,7 @@
 /** L1 cache for full private-fund detail API bodies. Writes invalidate it. */
 
 const DETAIL_TTL_MS = 180_000
-const DETAIL_CACHE_MAX = 200
+const DETAIL_CACHE_MAX = 40
 const detailResponseCache = new Map<string, { at: number; body: unknown }>()
 
 export function getDetailResponseMemoryCache(key: string): unknown | null {

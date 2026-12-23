@@ -1,6 +1,10 @@
 /**
  * Last computed 数据概览 payload. A button reads this and returns immediately.
  * A stale snapshot is refreshed in the background, one key at a time.
+ *
+ * Production web sets RUN_BACKGROUND_JOBS=0. Those workers serve the saved
+ * snapshot and leave rebuilds to the PM2 worker, so a 策略平均净值 scan of
+ * every fund cannot pin next-server or push it into the memory restart cap.
  */
 
 import { query } from "@/lib/db"
@@ -14,6 +18,11 @@ let tableReady: Promise<void> | null = null
 const refreshing = new Set<string>()
 const refreshQueue: Array<() => Promise<void>> = []
 let refreshPump: Promise<void> | null = null
+
+/** Web processes must not rebuild snapshots. Local `next dev` still may. */
+export function opsSnapshotsMayRebuildHere(): boolean {
+  return process.env.RUN_BACKGROUND_JOBS !== "0"
+}
 
 function ensureTable(): Promise<void> {
   if (!tableReady) {
@@ -78,6 +87,7 @@ function pumpRefresh(): void {
 }
 
 function scheduleRefresh<T>(key: string, build: () => Promise<T>): void {
+  if (!opsSnapshotsMayRebuildHere()) return
   if (refreshing.has(key)) return
   refreshing.add(key)
   refreshQueue.push(async () => {
@@ -107,19 +117,26 @@ export async function serveOpsSnapshot<T>(
   options?: ServeOpsSnapshotOptions,
 ): Promise<T> {
   const persist = options?.persist !== false
+  const mayRebuild = opsSnapshotsMayRebuildHere()
   if (!refresh) {
     const mem = getListResponseCache(key)
     if (mem) return mem as T
+  }
+  if (!refresh || !mayRebuild) {
     try {
       const snap = await readSnapshot<T>(key)
       if (snap) {
         setListResponseCache(key, snap.body)
-        if (persist && Date.now() - snap.updatedAt > FRESH_MS) scheduleRefresh(key, build)
+        if (persist && mayRebuild && Date.now() - snap.updatedAt > FRESH_MS) scheduleRefresh(key, build)
         return snap.body
       }
     } catch (err) {
       console.error("[ops-snapshot] read failed:", err)
     }
+  }
+
+  if (!mayRebuild) {
+    console.warn(`[ops-snapshot] ${key} missing on next-server — building once`)
   }
 
   const body = await build()

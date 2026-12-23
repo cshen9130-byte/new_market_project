@@ -437,6 +437,22 @@ function getKnowledgeBaseIndexCache() {
   return scope.__knowledgeBaseIndexCache
 }
 
+const KB_INDEX_CACHE_MAX = 2
+
+function rememberKnowledgeBaseIndex(
+  cache: Map<string, KnowledgeBaseIndexCacheEntry>,
+  cacheKey: string,
+  value: KnowledgeBaseIndexCacheEntry,
+) {
+  if (cache.has(cacheKey)) cache.delete(cacheKey)
+  cache.set(cacheKey, value)
+  while (cache.size > KB_INDEX_CACHE_MAX) {
+    const oldest = cache.keys().next().value
+    if (oldest == null) break
+    cache.delete(oldest)
+  }
+}
+
 function getScopeLockMap() {
   const scope = globalThis as typeof globalThis & {
     __knowledgeBaseIndexLocks?: Map<string, Promise<void>>
@@ -545,7 +561,11 @@ async function getOrBuildVectorStore(
       }
 
       const needEmbeddings = totalChunks <= PG_VECTOR_IN_MEM_MAX
-      const needContentRows = totalChunks <= Math.max(PG_BM25_MAX, PG_GRAPH_MAX)
+      // Query-time BM25 is skipped above KB_QUERY_BM25_MAX_CHUNKS. Loading every
+      // chunk body plus the BM25/graph blobs for a 24k-chunk root scope pinned
+      // hundreds of MB on next-server after the first knowledge-base question.
+      const queryUsesBm25 = totalChunks <= KB_QUERY_BM25_MAX_CHUNKS
+      const needContentRows = needEmbeddings || queryUsesBm25
 
       let mergedRows: MemoryVectorRow[] = []
       if (needEmbeddings) {
@@ -558,19 +578,19 @@ async function getOrBuildVectorStore(
           : await pgLoadRows(scopeKey, { includeEmbeddings: false })
       }
 
-      const vectorStore = needEmbeddings
+      const vectorStore = mergedRows.length > 0
         ? createVectorStoreFromRows(mergedRows)
         : createVectorStoreFromRows([])
 
       let bm25Index: Bm25PreIndex
-      if (totalChunks <= PG_BM25_MAX) {
+      if (queryUsesBm25 && totalChunks <= PG_BM25_MAX) {
         // BM25 index is scope-specific; in fallback mode it won't exist, so build from rows.
         bm25Index = (useSourcePrefix ? null : await pgLoadBm25Index(scopeKey)) ?? (mergedRows.length > 0 ? buildBm25Index(mergedRows) : EMPTY_BM25_INDEX)
       } else {
         bm25Index = EMPTY_BM25_INDEX
       }
 
-      const graphIndex = totalChunks <= PG_GRAPH_MAX
+      const graphIndex = needContentRows && totalChunks <= PG_GRAPH_MAX
         ? ((useSourcePrefix ? null : await pgLoadGraphIndex(scopeKey)) ?? EMPTY_GRAPH_INDEX)
         : EMPTY_GRAPH_INDEX
 
@@ -586,7 +606,7 @@ async function getOrBuildVectorStore(
         bm25Index,
         graphIndex,
       }
-      cache.set(cacheKey, nextValue)
+      rememberKnowledgeBaseIndex(cache, cacheKey, nextValue)
       return nextValue
     }
 
@@ -790,7 +810,7 @@ async function getOrBuildVectorStore(
       bm25Index,
       graphIndex,
     }
-    cache.set(cacheKey, nextValue)
+    rememberKnowledgeBaseIndex(cache, cacheKey, nextValue)
     return nextValue
   })
 }
