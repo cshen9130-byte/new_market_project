@@ -59,6 +59,7 @@ export async function POST(req: Request) {
     const textEncoder = new TextEncoder()
     const readableStream = new ReadableStream({
       async start(controller) {
+        controller.enqueue(textEncoder.encode(": connected\n\n"))
         try {
           const gen = streamKnowledgeTableFill({
             title,
@@ -101,8 +102,9 @@ export async function POST(req: Request) {
     return new Response(readableStream, {
       headers: {
         "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
+        "Cache-Control": "no-cache, no-transform",
         Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
       },
     })
   } catch (error: unknown) {

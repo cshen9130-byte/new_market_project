@@ -371,6 +371,7 @@ function createChatModel(modelId: string, temperature = 0.2) {
     temperature,
     streaming: true,
     maxRetries: 0,
+    timeout: 60_000,
     ...(disableThinking ? { modelKwargs: { enable_thinking: false } } : {}),
     configuration: {
       baseURL: getDashScopeBaseUrl(),
@@ -398,11 +399,25 @@ function chatModelAttemptOrder(modelId: string): string[] {
 
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string }
 
+async function withTimeout<T>(task: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      task,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label}超时`)), ms)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 async function invokeChatModel(modelId: string, messages: ChatMessage[], temperature = 0.2) {
   let last: unknown
   for (const id of chatModelAttemptOrder(modelId)) {
     try {
-      const response = await createChatModel(id, temperature).invoke(messages)
+      const response = await withTimeout(createChatModel(id, temperature).invoke(messages), 60_000, "模型回答")
       if (id !== modelId) console.warn(`[knowledge-chat] ${modelId} rate limited, answered with ${id}`)
       return { modelId: id, response }
     } catch (err) {
@@ -496,6 +511,7 @@ function createIndexEmbeddingsModel() {
     // Serialize batches and retry with exponential backoff to avoid 429 rate limits
     maxConcurrency: 1,
     maxRetries: 6,
+    timeout: 20_000,
     configuration: {
       baseURL: getDashScopeBaseUrl(),
     },
@@ -1513,7 +1529,7 @@ async function pgVectorSearchDocs(
 ): Promise<Document[]> {
   const scope = normalizeKnowledgeBasePath(folderPath) || ""
   try {
-    const queryVec = await embeddingsModel.embedQuery(question)
+    const queryVec = await withTimeout(embeddingsModel.embedQuery(question), 20_000, "检索")
     const rows = await pgVectorSearch(scope, queryVec, topK)
     return rows.map((r) => new Document({
       pageContent: r.content,
@@ -2084,59 +2100,44 @@ async function mapPool<T, R>(items: T[], limit: number, worker: (item: T, index:
   return out
 }
 
-async function answerTableColumnFromContext(input: {
+async function answerOneTableRow(input: {
   title: string
   column: string
-  rows: string[]
+  row: string
   rowLengths: Record<string, TableFillRowMode>
   rowOptions: Record<string, string>
   contextText: string
   folderPath?: string | null
-  indexedChunks: number
-  modelMode?: KbModelMode
-}): Promise<{ values: Record<string, string>; model: string; tokenUsage: TokenUsage }> {
-  const modelId = selectModelForQuestion(input.modelMode === "max" ? "max" : "plus", input.indexedChunks)
-  const answered = await mapPool(input.rows, 3, async (row) => {
-    const mode = input.rowLengths[row] ?? "long"
-    const optionsList = (input.rowOptions[row] ?? "").split(/[,，\n]/).map((item) => item.trim()).filter(Boolean)
-    const rowHint = /基金经理|投资经理/.test(row)
-      ? "只填负责投资的人，不要填运营、技术或市场负责人。"
-      : /代表产品|产品名称/.test(row)
-        ? "只写产品名称，不要把策略标题当成产品。"
-        : ""
-    const lengthInstruction = mode === "short"
-      ? "输出要求：极简回答，仅输出一个名字/数字/短语（不超过10字），不加任何解释。"
-      : mode === "options" && optionsList.length > 0
-        ? `输出要求：只能从以下选项中选一个最符合的输出：${optionsList.map((item) => `「${item}」`).join("、")}。只输出选项本身，不加任何解释。如果无法判断则输出「未知」。`
-        : "输出要求：仅输出单元格内容本身，不加开场白，不加来源脚注，1-4句或要点列表。"
-    const rowQuestion = `填写「${input.title || "比较表"}」。列：「${input.column}」，行：「${row}」。表格标题只是表名，按列名「${input.column}」填写，不要因为资料没写标题里的策略就留空。只采用出现了「${input.column}」的段落。没有出现「${input.column}」则只写「暂无数据」。不要用其他产品的业绩或人名推断。${rowHint}${lengthInstruction}`
-    const invoked = await invokeChatModel(modelId, [
-      {
-        role: "system",
-        content: kbSystem(`你是市场研究知识库助手。只允许基于提供的资料回答问题。如果资料里没有足够依据，直接明确说明不知道或资料不足，不要编造。回答使用中文。\n${tableCellInstruction(input.column, row)}`),
-      },
-      {
-        role: "user",
-        content: `当前检索范围：${input.folderPath || "全部资料"}\n\n问题：${rowQuestion}\n\n参考资料（标题括号内是文件路径；[第N页] 是页码）：\n${input.contextText}`,
-      },
-    ], 0)
-    return {
-      row,
-      value: normalizeFilledCell(stringifyModelContent(invoked.response.content)),
-      model: invoked.modelId,
-      tokenUsage: extractTokenUsage(invoked.response),
-    }
-  })
-
-  let tokenUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
-  let usedModel = modelId
-  const values: Record<string, string> = {}
-  for (const item of answered) {
-    values[item.row] = item.value
-    usedModel = item.model
-    tokenUsage = addTokenUsage(tokenUsage, item.tokenUsage)
+  modelId: string
+}): Promise<{ value: string; model: string; tokenUsage: TokenUsage }> {
+  const mode = input.rowLengths[input.row] ?? "long"
+  const optionsList = (input.rowOptions[input.row] ?? "").split(/[,，\n]/).map((item) => item.trim()).filter(Boolean)
+  const rowHint = /基金经理|投资经理/.test(input.row)
+    ? "只填负责投资的人，不要填运营、技术或市场负责人。"
+    : /代表产品|产品名称/.test(input.row)
+      ? "只写产品名称，不要把策略标题当成产品。"
+      : ""
+  const lengthInstruction = mode === "short"
+    ? "输出要求：极简回答，仅输出一个名字/数字/短语（不超过10字），不加任何解释。"
+    : mode === "options" && optionsList.length > 0
+      ? `输出要求：只能从以下选项中选一个最符合的输出：${optionsList.map((item) => `「${item}」`).join("、")}。只输出选项本身，不加任何解释。如果无法判断则输出「未知」。`
+      : "输出要求：仅输出单元格内容本身，不加开场白，不加来源脚注，1-4句或要点列表。"
+  const rowQuestion = `填写「${input.title || "比较表"}」。列：「${input.column}」，行：「${input.row}」。表格标题只是表名，按列名「${input.column}」填写，不要因为资料没写标题里的策略就留空。只采用出现了「${input.column}」的段落。没有出现「${input.column}」则只写「暂无数据」。不要用其他产品的业绩或人名推断。${rowHint}${lengthInstruction}`
+  const invoked = await invokeChatModel(input.modelId, [
+    {
+      role: "system",
+      content: kbSystem(`你是市场研究知识库助手。只允许基于提供的资料回答问题。如果资料里没有足够依据，直接明确说明不知道或资料不足，不要编造。回答使用中文。\n${tableCellInstruction(input.column, input.row)}`),
+    },
+    {
+      role: "user",
+      content: `当前检索范围：${input.folderPath || "全部资料"}\n\n问题：${rowQuestion}\n\n参考资料（标题括号内是文件路径；[第N页] 是页码）：\n${input.contextText}`,
+    },
+  ], 0)
+  return {
+    value: normalizeFilledCell(stringifyModelContent(invoked.response.content)),
+    model: invoked.modelId,
+    tokenUsage: extractTokenUsage(invoked.response),
   }
-  return { values, model: usedModel, tokenUsage }
 }
 
 /**
@@ -2187,24 +2188,46 @@ export async function* streamKnowledgeTableFill(input: {
         }
         continue
       }
-      const answered = await answerTableColumnFromContext({
-        title,
-        column,
-        rows,
-        rowLengths,
-        rowOptions,
-        contextText: ctx.contextText,
-        folderPath: input.folderPath,
-        indexedChunks: ctx.indexedChunks,
-        modelMode,
-      })
-      model = answered.model
-      tokenUsage = addTokenUsage(tokenUsage, answered.tokenUsage)
-      for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
-        const value = answered.values[rows[rowIdx]] || "暂无数据"
+      const modelId = selectModelForQuestion(modelMode, ctx.indexedChunks)
+      const limit = Math.min(3, rows.length)
+      let nextRow = 0
+      const waiting = new Map<number, Promise<{ rowIdx: number; answered: { value: string; model: string; tokenUsage: TokenUsage } }>>()
+      const startRow = (rowIdx: number) => {
+        waiting.set(rowIdx, answerOneTableRow({
+          title,
+          column,
+          row: rows[rowIdx],
+          rowLengths,
+          rowOptions,
+          contextText: ctx.contextText,
+          folderPath: input.folderPath,
+          modelId,
+        }).then((answered) => ({ rowIdx, answered })).catch(() => ({
+          rowIdx,
+          answered: {
+            value: "查询失败",
+            model: modelId,
+            tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+          },
+        })))
+      }
+      while (nextRow < limit) {
+        startRow(nextRow)
+        nextRow += 1
+      }
+      while (waiting.size > 0) {
+        const finished = await Promise.race(waiting.values())
+        waiting.delete(finished.rowIdx)
+        if (nextRow < rows.length) {
+          startRow(nextRow)
+          nextRow += 1
+        }
+        model = finished.answered.model
+        tokenUsage = addTokenUsage(tokenUsage, finished.answered.tokenUsage)
+        const value = finished.answered.value || "暂无数据"
         yield {
           type: "cell",
-          rowIdx,
+          rowIdx: finished.rowIdx,
           colIdx,
           value,
           sources: value === "暂无数据" ? [] : ctx.sources,

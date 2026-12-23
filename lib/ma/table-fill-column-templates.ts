@@ -1,4 +1,4 @@
-import { rawQuery } from "@/lib/db"
+import { query } from "@/lib/db"
 
 export type TableFillColumnTemplate = {
   name: string
@@ -86,7 +86,7 @@ async function searchKbChunksForStrategy(strategy: string): Promise<string[]> {
   for (const pattern of patterns) {
     let rows: Array<{ content: string; source: string }>
     try {
-      rows = await rawQuery<{ content: string; source: string }>(
+      rows = await query<{ content: string; source: string }>(
         `SELECT content, source
            FROM kb_chunks
           WHERE content ILIKE $1 OR source ILIKE $1
@@ -120,11 +120,13 @@ export async function resolveTableFillColumnTemplates(): Promise<TableFillColumn
 
   for (const fallback of TABLE_FILL_COLUMN_TEMPLATE_FALLBACKS) {
     const kbColumns = await searchKbChunksForStrategy(fallback.name)
-    if (kbColumns.length >= 3) {
+    const known = new Set(fallback.columns)
+    const picked = kbColumns.filter((name) => known.has(name))
+    if (picked.length >= 3) {
       results.push({
         name: fallback.name,
         title: fallback.title,
-        columns: kbColumns,
+        columns: [...picked, ...fallback.columns.filter((name) => !picked.includes(name))],
         source: "knowledge-base",
       })
     } else {

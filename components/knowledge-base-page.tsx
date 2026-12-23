@@ -3351,7 +3351,7 @@ export function KnowledgeBasePage({ backHref, backLabel, variant = "cyber" }: Kn
     setTableFillRowNames(rows)
     setTableFillData({})
     setTableFillColumnSources({})
-    setTableFillCurrentCol(null)
+    setTableFillCurrentCol(0)
     setTableFillDone(false)
     setTableFillActive(true)
     setTableFillView(true)
