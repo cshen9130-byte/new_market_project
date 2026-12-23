@@ -61,6 +61,7 @@ import {
   stripTrailingNoData,
   stripUnstatedIdentityAssumptions,
   tableCellInstruction,
+  tableColumnQuestion,
   type KbHit,
   type KbSearchHit,
   type KnowledgePage,
@@ -361,12 +362,16 @@ export function selectModelForQuestion(mode: KbModelMode, indexedChunks = 0): st
 }
 
 function createChatModel(modelId: string, temperature = 0.2) {
+  // Qwen3.8-Flash thinks by default. Table cells only need a short value, and
+  // the hidden reasoning made each column take tens of seconds.
+  const disableThinking = modelId === "qwen3.8-flash"
   return new ChatOpenAI({
     apiKey: getDashScopeApiKey(),
     model: modelId,
     temperature,
     streaming: true,
     maxRetries: 0,
+    ...(disableThinking ? { modelKwargs: { enable_thinking: false } } : {}),
     configuration: {
       baseURL: getDashScopeBaseUrl(),
     },
@@ -1384,7 +1389,24 @@ function docToHit(doc: Document): KbHit | null {
   }
 }
 
-async function loadRankedFile(source: string, rows: MemoryVectorRow[]) {
+async function loadRankedFile(source: string, rows: MemoryVectorRow[], preferChunks = false) {
+  let chunks = rows
+    .filter((row) => String(row.metadata?.source || "") === source)
+    .map((row) => String(row.content || ""))
+    .filter(Boolean)
+  if (chunks.length === 0) {
+    try {
+      chunks = await pgLoadChunkTextsForSource(source)
+    } catch {
+      chunks = []
+    }
+  }
+  // Table fill asks the same files once per column. Indexed chunks already hold
+  // the extracted text, so skip a second PDF parse when those chunks exist.
+  if (preferChunks && chunks.length > 0) {
+    return { fullText: "", pages: [] as KnowledgePage[], chunks }
+  }
+
   let fullText = ""
   let pages: KnowledgePage[] = []
   try {
@@ -1397,11 +1419,7 @@ async function loadRankedFile(source: string, rows: MemoryVectorRow[]) {
   } catch {
     fullText = ""
   }
-  let chunks: string[] = []
   if (!fullText || fullText.length > KB_SHORT_FILE_CHARS) {
-    chunks = rows
-      .filter((row) => String(row.metadata?.source || "") === source)
-      .map((row) => String(row.content || ""))
     if (chunks.length === 0) {
       try {
         chunks = await pgLoadChunkTextsForSource(source)
@@ -1583,6 +1601,8 @@ async function buildRetrievalContext(input: {
   compactCell?: boolean
   /** Caps the characters placed in the model prompt. Website chat leaves this unset. */
   contextCharBudget?: number
+  /** Column fill keeps a window around every row label. */
+  tableRows?: string[]
 }): Promise<RetrievalContext> {
   const question = input.question.trim()
   const history = normalizeChatHistory(input.history)
@@ -1611,9 +1631,10 @@ async function buildRetrievalContext(input: {
     const paged = input.grounded ? await readKnowledgeFilePages(file.absolutePath, file.extension) : null
     const rawText = paged?.text ?? await readFileDocumentText(file.absolutePath, file.extension)
     const singleCell = parseTableCellQuestion(question)
+    const compactSingle = Boolean((input.compactCell || singleCell) && singleCell)
     let text = rawText
-    if (input.compactCell && rawText && singleCell) {
-      text = cellFocusText(rawText, singleCell, input.contextCharBudget ?? 8_000)
+    if (compactSingle && rawText && singleCell) {
+      text = cellFocusText(rawText, { ...singleCell, rows: input.tableRows }, input.contextCharBudget ?? 8_000)
     } else if (input.contextCharBudget && rawText.length > input.contextCharBudget) {
       const pieces: string[] = []
       for (let i = 0; i < rawText.length; i += 800) pieces.push(rawText.slice(i, i + 800))
@@ -1696,6 +1717,7 @@ async function buildRetrievalContext(input: {
   }
 
   const cell = parseTableCellQuestion(question)
+  const compactCell = Boolean((input.compactCell || cell) && cell)
   const pathAnchors = [...extractQueryAnchors(question)]
   if (cell) pathAnchors.push(cell.column)
   let pathSources: string[] = []
@@ -1712,13 +1734,19 @@ async function buildRetrievalContext(input: {
   const pageIndex: Record<string, KnowledgePage[]> = {}
   const parts: Array<{ source: string; text: string }> = []
   const passages: KbSearchHit[] = []
-  for (const doc of ranked) {
-    const loaded = await loadRankedFile(doc.source, memoryRows)
+  const loadedFiles = await Promise.all(ranked.map(async (doc) => ({
+    doc,
+    loaded: await loadRankedFile(doc.source, memoryRows, Boolean(cell)),
+  })))
+  for (const { doc, loaded } of loadedFiles) {
     const body = buildFileBody({
       fullText: loaded.fullText,
       chunks: loaded.chunks,
       question,
-      compactCell: Boolean(input.compactCell && cell),
+      compactCell,
+      focusRows: input.tableRows,
+      // One call fills every row of the column, so short notes can stay whole.
+      focusChars: input.tableRows && input.tableRows.length > 1 ? 24_000 : undefined,
     })
     if (!body.text.trim()) continue
     pageIndex[doc.source] = loaded.pages
@@ -1768,8 +1796,10 @@ async function buildRetrievalContext(input: {
     passages.push(...namedPassages)
     cellEmpty = named.length === 0
   }
-  const assembled = input.contextCharBudget
-    ? assembleContext(parts, input.contextCharBudget)
+  const contextCharBudget = input.contextCharBudget
+    ?? (cell ? (input.tableRows && input.tableRows.length > 1 ? 28_000 : 12_000) : undefined)
+  const assembled = contextCharBudget
+    ? assembleContext(parts, contextCharBudget)
     : assembleContext(parts)
   const hasGraphExpanded = matches.some((m) => m.metadata?.graphExpanded)
   const systemNote = enableGraphRag && hasGraphExpanded
@@ -1839,10 +1869,10 @@ export async function askKnowledgeBaseQuestion(input: {
     }
   }
   const cell = parseTableCellQuestion(question)
-  const contextCharBudget = input.compactCell
+  const contextCharBudget = input.compactCell || cell
     ? (cell ? 12_000 : input.filePath ? 12_000 : undefined)
     : undefined
-  const ctx = await buildRetrievalContext({ ...input, contextCharBudget })
+  const ctx = await buildRetrievalContext({ ...input, compactCell: Boolean(input.compactCell || cell), contextCharBudget })
   if (cell && ctx.cellEmpty) {
     return {
       answer: "暂无数据",
@@ -2013,4 +2043,181 @@ export async function* streamKnowledgeBaseAnswer(input: {
     model: modelId,
     tokenUsage: capturedUsage,
   }
+}
+
+export type TableFillRowMode = "long" | "short" | "options"
+
+export type TableFillStreamEvent =
+  | { type: "column"; colIdx: number; column: string }
+  | { type: "cell"; rowIdx: number; colIdx: number; value: string; sources: string[] }
+  | { type: "done"; model: string; tokenUsage?: TokenUsage }
+  | { type: "error"; message: string }
+
+function addTokenUsage(total: TokenUsage, next?: TokenUsage): TokenUsage {
+  if (!next) return total
+  return {
+    inputTokens: total.inputTokens + next.inputTokens,
+    outputTokens: total.outputTokens + next.outputTokens,
+    totalTokens: total.totalTokens + next.totalTokens,
+  }
+}
+
+function normalizeFilledCell(raw: string): string {
+  const cleaned = stripTrailingNoData(String(raw || "").trim())
+  if (!cleaned) return "暂无数据"
+  if (/资料未说明该关联/u.test(cleaned) && cleaned.replace(/\s+/g, "").length <= 16) return "暂无数据"
+  return cleaned
+}
+
+async function mapPool<T, R>(items: T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length)
+  let next = 0
+  async function run() {
+    while (next < items.length) {
+      const index = next
+      next += 1
+      out[index] = await worker(items[index], index)
+    }
+  }
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () => run())
+  await Promise.all(workers)
+  return out
+}
+
+async function answerTableColumnFromContext(input: {
+  title: string
+  column: string
+  rows: string[]
+  rowLengths: Record<string, TableFillRowMode>
+  rowOptions: Record<string, string>
+  contextText: string
+  folderPath?: string | null
+  indexedChunks: number
+  modelMode?: KbModelMode
+}): Promise<{ values: Record<string, string>; model: string; tokenUsage: TokenUsage }> {
+  const modelId = selectModelForQuestion(input.modelMode === "max" ? "max" : "plus", input.indexedChunks)
+  const answered = await mapPool(input.rows, 3, async (row) => {
+    const mode = input.rowLengths[row] ?? "long"
+    const optionsList = (input.rowOptions[row] ?? "").split(/[,，\n]/).map((item) => item.trim()).filter(Boolean)
+    const rowHint = /基金经理|投资经理/.test(row)
+      ? "只填负责投资的人，不要填运营、技术或市场负责人。"
+      : /代表产品|产品名称/.test(row)
+        ? "只写产品名称，不要把策略标题当成产品。"
+        : ""
+    const lengthInstruction = mode === "short"
+      ? "输出要求：极简回答，仅输出一个名字/数字/短语（不超过10字），不加任何解释。"
+      : mode === "options" && optionsList.length > 0
+        ? `输出要求：只能从以下选项中选一个最符合的输出：${optionsList.map((item) => `「${item}」`).join("、")}。只输出选项本身，不加任何解释。如果无法判断则输出「未知」。`
+        : "输出要求：仅输出单元格内容本身，不加开场白，不加来源脚注，1-4句或要点列表。"
+    const rowQuestion = `填写「${input.title || "比较表"}」。列：「${input.column}」，行：「${row}」。表格标题只是表名，按列名「${input.column}」填写，不要因为资料没写标题里的策略就留空。只采用出现了「${input.column}」的段落。没有出现「${input.column}」则只写「暂无数据」。不要用其他产品的业绩或人名推断。${rowHint}${lengthInstruction}`
+    const invoked = await invokeChatModel(modelId, [
+      {
+        role: "system",
+        content: kbSystem(`你是市场研究知识库助手。只允许基于提供的资料回答问题。如果资料里没有足够依据，直接明确说明不知道或资料不足，不要编造。回答使用中文。\n${tableCellInstruction(input.column, row)}`),
+      },
+      {
+        role: "user",
+        content: `当前检索范围：${input.folderPath || "全部资料"}\n\n问题：${rowQuestion}\n\n参考资料（标题括号内是文件路径；[第N页] 是页码）：\n${input.contextText}`,
+      },
+    ], 0)
+    return {
+      row,
+      value: normalizeFilledCell(stringifyModelContent(invoked.response.content)),
+      model: invoked.modelId,
+      tokenUsage: extractTokenUsage(invoked.response),
+    }
+  })
+
+  let tokenUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+  let usedModel = modelId
+  const values: Record<string, string> = {}
+  for (const item of answered) {
+    values[item.row] = item.value
+    usedModel = item.model
+    tokenUsage = addTokenUsage(tokenUsage, item.tokenUsage)
+  }
+  return { values, model: usedModel, tokenUsage }
+}
+
+/**
+ * Fill a comparison table one column at a time.
+ * Each column searches once, then one model call writes every row.
+ */
+export async function* streamKnowledgeTableFill(input: {
+  title: string
+  columns: string[]
+  rows: string[]
+  rowLengths?: Record<string, TableFillRowMode>
+  rowOptions?: Record<string, string>
+  folderPath?: string | null
+  deepSearch?: boolean
+  modelMode?: KbModelMode
+}): AsyncGenerator<TableFillStreamEvent> {
+  const title = input.title.trim() || "比较表"
+  const columns = input.columns.map((item) => item.trim()).filter(Boolean)
+  const rows = input.rows.map((item) => item.trim()).filter(Boolean)
+  if (columns.length === 0 || rows.length === 0) {
+    yield { type: "error", message: "请提供列名和行名" }
+    return
+  }
+  const rowLengths = input.rowLengths ?? {}
+  const rowOptions = input.rowOptions ?? {}
+  const modelMode: KbModelMode = input.modelMode === "max" ? "max" : "plus"
+  let model = selectModelForQuestion(modelMode, 0)
+  let tokenUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+
+  for (let colIdx = 0; colIdx < columns.length; colIdx++) {
+    const column = columns[colIdx]
+    yield { type: "column", colIdx, column }
+    const question = tableColumnQuestion(title, column, rows)
+    try {
+      const ctx = await buildRetrievalContext({
+        question,
+        folderPath: input.folderPath,
+        useBm25: true,
+        useGraphRag: false,
+        deepSearch: input.deepSearch === true,
+        compactCell: true,
+        tableRows: rows,
+        contextCharBudget: 28_000,
+      })
+      if (ctx.cellEmpty) {
+        for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+          yield { type: "cell", rowIdx, colIdx, value: "暂无数据", sources: [] }
+        }
+        continue
+      }
+      const answered = await answerTableColumnFromContext({
+        title,
+        column,
+        rows,
+        rowLengths,
+        rowOptions,
+        contextText: ctx.contextText,
+        folderPath: input.folderPath,
+        indexedChunks: ctx.indexedChunks,
+        modelMode,
+      })
+      model = answered.model
+      tokenUsage = addTokenUsage(tokenUsage, answered.tokenUsage)
+      for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+        const value = answered.values[rows[rowIdx]] || "暂无数据"
+        yield {
+          type: "cell",
+          rowIdx,
+          colIdx,
+          value,
+          sources: value === "暂无数据" ? [] : ctx.sources,
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+        yield { type: "cell", rowIdx, colIdx, value: "查询失败", sources: [] }
+      }
+      yield { type: "error", message }
+    }
+  }
+
+  yield { type: "done", model, tokenUsage }
 }

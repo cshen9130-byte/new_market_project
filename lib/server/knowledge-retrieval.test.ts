@@ -13,9 +13,11 @@ import {
   namesColumn,
   parseGroundedAnswer,
   parseTableCellQuestion,
+  parseTableColumnAnswer,
   rankSources,
   stripTrailingNoData,
   stripUnstatedIdentityAssumptions,
+  tableColumnQuestion,
   type KbHit,
 } from "./knowledge-retrieval"
 
@@ -198,5 +200,32 @@ describe("table cells", () => {
       { n: 2, quote: "量道的代表产品是千石资本量道对冲1号", path: "外部尽调资料/量道.pdf", page: 2 },
     ], "量道")
     assert.deepEqual(sources, [{ path: "外部尽调资料/量道.pdf", quote: "量道的代表产品是千石资本量道对冲1号" }])
+  })
+
+  it("reads a column question that lists every row", () => {
+    const question = tableColumnQuestion("打板策略横向比较表", "量道", ["代表产品", "基金经理", "细分策略"])
+    assert.deepEqual(parseTableCellQuestion(question), { column: "量道", row: "代表产品" })
+  })
+
+  it("keeps windows for more than one row when filling a column", () => {
+    const padding = "无关段落。".repeat(3000)
+    const note = `${padding}\n量道代表产品：千石资本量道对冲1号。\n${padding}\n量道基金经理：程余。\n${padding}`
+    const focused = cellFocusText(note, { column: "量道", row: "代表产品", rows: ["代表产品", "基金经理"] }, 4_500)
+    assert.match(focused, /千石资本量道对冲1号/)
+    assert.match(focused, /程余/)
+    assert.ok(focused.length <= 4_500)
+  })
+
+  it("reads a column JSON object and drops a trailing 暂无数据", () => {
+    const parsed = parseTableColumnAnswer(
+      '```json\n{"代表产品":"千石资本量道对冲1号","基金经理":"程余\\n暂无数据","细分策略":"暂无数据"}\n```',
+      ["代表产品", "基金经理", "细分策略"],
+    )
+    assert.deepEqual(parsed, {
+      代表产品: "千石资本量道对冲1号",
+      基金经理: "程余",
+      细分策略: "暂无数据",
+    })
+    assert.equal(parseTableColumnAnswer("代表产品是千石资本量道对冲1号", ["代表产品"]), null)
   })
 })

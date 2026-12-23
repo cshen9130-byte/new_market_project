@@ -229,6 +229,75 @@ export function tableCellInstruction(column: string, row: string | null): string
   return `这一格的列名是「${column}」。${rowText}只使用出现了「${column}」的资料；文件名含「${column}」的短文可以整篇使用。没有出现「${column}」时只回答「暂无数据」，不要用其他产品的业绩或人名来填。代表产品只写产品名称。基金经理只填负责投资的人，不要填运营、技术或市场负责人。每条引用的 quote 必须包含「${column}」。正文已经有内容时，不要在末尾再写「暂无数据」。`
 }
 
+export function tableColumnQuestion(title: string, column: string, rows: string[]): string {
+  const rowList = rows.map((row) => `「${row}」`).join("、")
+  return `填写「${title || "比较表"}」。列：「${column}」。行：${rowList}。只采用出现了「${column}」的段落。`
+}
+
+export function tableRowOutputRule(
+  rowName: string,
+  rowMode: "long" | "short" | "options" = "long",
+  optionsList: string[] = [],
+): string {
+  const hint = /基金经理|投资经理/.test(rowName)
+    ? "只填负责投资的人。资料写了投资总监、基金经理或策略负责人时填写该姓名，不要填运营、技术或市场负责人，也不要因为同时出现其他人就整格留空。"
+    : /代表产品|产品名称/.test(rowName)
+      ? "只写资料称为代表产品的名称。没有写明代表产品时，写与该列名称直接对应的产品名称，不要把策略标题当成产品。"
+      : ""
+  const length = rowMode === "short"
+    ? "仅输出一个名字/数字/短语，不超过10字。"
+    : rowMode === "options" && optionsList.length > 0
+      ? `只能从以下选项中选一个：${optionsList.map((item) => `「${item}」`).join("、")}。无法判断则写「未知」。`
+      : "1-4句或要点列表。"
+  return `${hint}${length}`
+}
+
+export function tableColumnInstruction(
+  column: string,
+  rows: Array<{ name: string; rule: string }>,
+): string {
+  const rowLines = rows.map((row) => `- 「${row.name}」：${row.rule}`).join("\n")
+  return [
+    `这一列的列名是「${column}」。只使用出现了「${column}」的资料；文件名含「${column}」的短文可以整篇使用。`,
+    "没有出现该列名称时，每一行都只写「暂无数据」，不要用其他产品的业绩或人名来填。",
+    "代表产品只写产品名称。基金经理只填负责投资的人，不要填运营、技术或市场负责人。",
+    "只输出一个 JSON 对象，键是行名，值是该行单元格内容。不要解释，不要来源脚注。",
+    "某一行没有依据时，该行的值写「暂无数据」。正文已经有内容时，不要在末尾再写「暂无数据」。",
+    "各行要求：",
+    rowLines,
+  ].join("\n")
+}
+
+/** Parse a column-fill JSON object. Returns null when the model did not emit usable JSON. */
+export function parseTableColumnAnswer(raw: string, rows: string[]): Record<string, string> | null {
+  const text = String(raw || "").replace(/\r/g, "").trim()
+  if (!text) return null
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim()
+  const candidate = fenced || text
+  const start = candidate.indexOf("{")
+  const end = candidate.lastIndexOf("}")
+  if (start < 0 || end <= start) return null
+  try {
+    const parsed = JSON.parse(candidate.slice(start, end + 1)) as unknown
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null
+    const record = parsed as Record<string, unknown>
+    const out: Record<string, string> = {}
+    let hit = 0
+    for (const row of rows) {
+      const value = record[row]
+      if (typeof value === "string" && value.trim()) {
+        out[row] = stripTrailingNoData(value.trim())
+        hit += 1
+      } else {
+        out[row] = "暂无数据"
+      }
+    }
+    return hit > 0 ? out : null
+  } catch {
+    return null
+  }
+}
+
 export function quoteNamingColumn(text: string, column: string): string | null {
   const at = text.indexOf(column)
   if (at < 0) return null
@@ -317,18 +386,22 @@ const CELL_FILE_CHARS = 6_000
  */
 export function cellFocusText(
   fullText: string,
-  cell: { column: string; row: string | null },
+  cell: { column: string; row: string | null; rows?: string[] },
   maxChars: number,
 ): string {
   const text = fullText.trim()
   if (!text) return ""
   if (text.length <= maxChars) return text
-  const cues = [cell.column, cell.row || ""].map((item) => item.trim()).filter((item) => item.length >= 2)
+  const extraRows = (cell.rows ?? []).map((item) => item.trim()).filter((item) => item.length >= 2)
+  const cues = [cell.column, cell.row || "", ...extraRows]
+    .map((item) => item.trim())
+    .filter((item, index, all) => item.length >= 2 && all.indexOf(item) === index)
+  const perCue = extraRows.length > 1 ? 3 : 4
   const slices: Array<{ start: number; end: number }> = [{ start: 0, end: Math.min(text.length, 2_000) }]
   for (const cue of cues) {
     let from = 0
     let found = 0
-    while (found < 4) {
+    while (found < perCue) {
       const at = text.indexOf(cue, from)
       if (at < 0) break
       slices.push({
@@ -370,12 +443,22 @@ export function buildFileBody(input: {
   question: string
   /** MCP table cells: do not resend a whole short note. */
   compactCell?: boolean
+  /** Column fill keeps windows for every row, not just the first one. */
+  focusRows?: string[]
+  focusChars?: number
 }): { coverage: "full" | "neighbors"; text: string } {
   const full = input.fullText.trim()
   const cell = parseTableCellQuestion(input.question)
   if (input.compactCell && cell) {
     const source = full || input.chunks.map((chunk) => chunk.trim()).filter(Boolean).join("\n\n")
-    return { coverage: "neighbors", text: cellFocusText(source, cell, CELL_FILE_CHARS) }
+    return {
+      coverage: "neighbors",
+      text: cellFocusText(
+        source,
+        { ...cell, rows: input.focusRows },
+        input.focusChars ?? CELL_FILE_CHARS,
+      ),
+    }
   }
   if (full && full.length <= KB_SHORT_FILE_CHARS) {
     return { coverage: "full", text: full }

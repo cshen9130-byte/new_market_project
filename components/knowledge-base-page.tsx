@@ -877,7 +877,8 @@ export function KnowledgeBasePage({ backHref, backLabel, variant = "cyber" }: Kn
   const [tableFillRowNames, setTableFillRowNames] = useState<string[]>([])
   const [tableFillData, setTableFillData] = useState<Record<string, string>>({})
   const [tableFillColumnSources, setTableFillColumnSources] = useState<Record<string, string[]>>({})
-  const [tableFillCurrentCell, setTableFillCurrentCell] = useState<{ rowIdx: number; colIdx: number } | null>(null)
+  const [tableFillCurrentCol, setTableFillCurrentCol] = useState<number | null>(null)
+  const tableFillAbortControllerRef = useRef<AbortController | null>(null)
   const [tableFillDone, setTableFillDone] = useState(false)
   const [shareStatus, setShareStatus] = useState<"idle" | "copied" | "shared">("idle")
   const [wechatHint, setWechatHint] = useState(false)
@@ -3350,123 +3351,114 @@ export function KnowledgeBasePage({ backHref, backLabel, variant = "cyber" }: Kn
     setTableFillRowNames(rows)
     setTableFillData({})
     setTableFillColumnSources({})
-    setTableFillCurrentCell(null)
+    setTableFillCurrentCol(null)
     setTableFillDone(false)
     setTableFillActive(true)
     setTableFillView(true)
     setTableFillTitle(title)
     tableFillAbortRef.current = false
+    tableFillAbortControllerRef.current?.abort()
+    const fillAbort = new AbortController()
+    tableFillAbortControllerRef.current = fillAbort
     setShowTableFillSetup(false)
 
-    for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
-      for (let colIdx = 0; colIdx < cols.length; colIdx++) {
-        if (tableFillAbortRef.current) break
+    try {
+      const res = await fetch("/api/knowledge-base/table-fill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(getKnowledgeBaseAuthHeaders() ?? {}) },
+        signal: fillAbort.signal,
+        body: JSON.stringify({
+          title: title || "比较表",
+          columns: cols,
+          rows,
+          rowLengths,
+          rowOptions,
+          folderPath: null,
+          deepSearch: mode === "deep",
+          modelMode: "plus",
+        }),
+      })
 
-        const rowName = rows[rowIdx]
-        const colName = cols[colIdx]
-        const cellKey = `${rowIdx}||${colIdx}`
-
-        setTableFillCurrentCell({ rowIdx, colIdx })
-
-        const rowMode = rowLengths[rowName] ?? "long"
-        const optionsList = (rowOptions[rowName] ?? "").split(/[,，\n]/).map((s) => s.trim()).filter(Boolean)
-        const lengthInstruction = rowMode === "short"
-          ? "输出要求：极简回答，仅输出一个名字/数字/短语（不超过10字），不加任何解释。"
-          : rowMode === "options" && optionsList.length > 0
-            ? `输出要求：只能从以下选项中选一个最符合的输出：${optionsList.map((o) => `「${o}」`).join("、")}。只输出选项本身，不加任何解释。如果无法判断则输出「未知」。`
-            : "输出要求：仅输出单元格内容本身，不加开场白，不加来源脚注，1-4句或要点列表。"
-        const rowHint = /基金经理|投资经理/.test(rowName)
-          ? "只填负责投资的人，不要填运营、技术或市场负责人。"
-          : /代表产品|产品名称/.test(rowName)
-            ? "只写产品名称，不要把策略标题当成产品。"
-            : ""
-        const q = `填写「${title || "比较表"}」。列：「${colName}」，行：「${rowName}」。只采用出现了「${colName}」的段落。没有出现「${colName}」则只写「暂无数据」。不要用其他产品的业绩或人名推断。${rowHint}${lengthInstruction}`
-
-        const cellAbort = new AbortController()
-        const timeoutId = setTimeout(() => cellAbort.abort("timeout"), 60000)
-        try {
-          const res = await fetch("/api/knowledge-base/chat", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...(getKnowledgeBaseAuthHeaders() ?? {}) },
-            signal: cellAbort.signal,
-            body: JSON.stringify({
-              question: q,
-              folderPath: null,
-              filePath: null,
-              useBm25: true,
-              useGraphRag: false,
-              stream: true,
-              modelMode: "plus",
-              deepSearch: mode === "deep",
-              thinkingSearch: false,
-            }),
-          })
-
-          if (!res.ok) {
-            setTableFillData((prev) => ({ ...prev, [cellKey]: "查询失败" }))
-            continue
+      if (!res.ok || !res.body) {
+        for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+          for (let colIdx = 0; colIdx < cols.length; colIdx++) {
+            setTableFillData((prev) => ({ ...prev, [`${rowIdx}||${colIdx}`]: "查询失败" }))
           }
-
-          const reader = res.body!.getReader()
-          const decoder = new TextDecoder()
-          let sseBuffer = ""
-          let fullContent = ""
-          let sourcesForCell: string[] = []
-
-          // eslint-disable-next-line no-labels
-          outer: while (true) {
-            const { done, value } = await reader.read()
-            if (done) break
-            sseBuffer += decoder.decode(value, { stream: true })
-            const parts = sseBuffer.split("\n\n")
-            sseBuffer = parts.pop() ?? ""
-            for (const part of parts) {
-              if (!part.startsWith("data: ")) continue
-              const jsonStr = part.slice(6).trim()
-              if (jsonStr === "[DONE]") continue
-              let event: { type: string; delta?: string; sources?: string[] } | null = null
-              try { event = JSON.parse(jsonStr) } catch { continue }
-              if (!event) continue
-              if (event.type === "text" && event.delta) {
-                fullContent += event.delta
-                setTableFillData((prev) => ({ ...prev, [cellKey]: normalizeTableCellValue(fullContent) }))
+        }
+      } else {
+        const reader = res.body.getReader()
+        const decoder = new TextDecoder()
+        let sseBuffer = ""
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          sseBuffer += decoder.decode(value, { stream: true })
+          const parts = sseBuffer.split("\n\n")
+          sseBuffer = parts.pop() ?? ""
+          for (const part of parts) {
+            if (!part.startsWith("data: ")) continue
+            const jsonStr = part.slice(6).trim()
+            if (jsonStr === "[DONE]") continue
+            let event: {
+              type: string
+              colIdx?: number
+              rowIdx?: number
+              column?: string
+              value?: string
+              sources?: string[]
+              message?: string
+            } | null = null
+            try { event = JSON.parse(jsonStr) } catch { continue }
+            if (!event) continue
+            if (event.type === "column" && typeof event.colIdx === "number") {
+              setTableFillCurrentCol(event.colIdx)
+            }
+            if (event.type === "cell" && typeof event.rowIdx === "number" && typeof event.colIdx === "number") {
+              const cellKey = `${event.rowIdx}||${event.colIdx}`
+              const normalized = normalizeTableCellValue(String(event.value || ""))
+              setTableFillData((prev) => ({ ...prev, [cellKey]: normalized || "暂无数据" }))
+              if (normalized !== "暂无数据" && Array.isArray(event.sources) && event.sources.length > 0) {
+                const colKey = String(event.colIdx)
+                const sourcesForCell = event.sources
+                setTableFillColumnSources((prev) => {
+                  const existing = prev[colKey] ?? []
+                  const merged = Array.from(new Set([...existing, ...sourcesForCell]))
+                  return { ...prev, [colKey]: merged }
+                })
               }
-              if (event.type === "done" && Array.isArray(event.sources)) {
-                sourcesForCell = event.sources
-              }
-              // eslint-disable-next-line no-labels
-              if (tableFillAbortRef.current) { cellAbort.abort("user-stop"); void reader.cancel(); break outer }
+            }
+            if (tableFillAbortRef.current) {
+              fillAbort.abort("user-stop")
+              void reader.cancel()
+              break
             }
           }
-
-          const normalized = normalizeTableCellValue(fullContent)
-          setTableFillData((prev) => ({ ...prev, [cellKey]: normalized || "暂无数据" }))
-          if (normalized !== "暂无数据" && sourcesForCell.length > 0) {
-            setTableFillColumnSources((prev) => {
-              const key = String(colIdx)
-              const existing = prev[key] ?? []
-              const merged = Array.from(new Set([...existing, ...sourcesForCell]))
-              return { ...prev, [key]: merged }
-            })
-          }
-        } catch (e: unknown) {
-          if (tableFillAbortRef.current) { clearTimeout(timeoutId); break }
-          const isTimeout = e instanceof Error && (e.name === "AbortError" || (e as Error & { cause?: unknown }).cause === "timeout")
-          setTableFillData((prev) => ({ ...prev, [cellKey]: isTimeout ? "超时，跳过" : "查询失败" }))
-        } finally {
-          clearTimeout(timeoutId)
+          if (tableFillAbortRef.current) break
         }
       }
-      if (tableFillAbortRef.current) break
+    } catch (e: unknown) {
+      if (!tableFillAbortRef.current) {
+        const aborted = e instanceof Error && e.name === "AbortError"
+        if (!aborted) {
+          for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+            for (let colIdx = 0; colIdx < cols.length; colIdx++) {
+              const cellKey = `${rowIdx}||${colIdx}`
+              setTableFillData((prev) => (prev[cellKey] ? prev : { ...prev, [cellKey]: "查询失败" }))
+            }
+          }
+        }
+      }
     }
 
     setTableFillActive(false)
-    setTableFillCurrentCell(null)
-    setTableFillDone(true)
+    setTableFillCurrentCol(null)
+    setTableFillDone(!tableFillAbortRef.current)
+    tableFillAbortControllerRef.current = null
   }
 
   function handleTableFillStop() {
     tableFillAbortRef.current = true
+    tableFillAbortControllerRef.current?.abort("user-stop")
   }
 
   function handleDownloadTableCSV(cols: string[], rows: string[], data: Record<string, string>, title: string, columnSources: Record<string, string[]>) {
@@ -6047,8 +6039,8 @@ export function KnowledgeBasePage({ backHref, backLabel, variant = "cyber" }: Kn
                       {tableFillActive && (
                         <span className="text-xs text-muted-foreground">
                           <LoaderCircle className="mr-1 inline h-3 w-3 animate-spin" />
-                          {tableFillCurrentCell
-                            ? `正在填写：${tableFillCols[tableFillCurrentCell.colIdx]} / ${tableFillRowNames[tableFillCurrentCell.rowIdx]}`
+                          {tableFillCurrentCol != null
+                            ? `正在填写：${tableFillCols[tableFillCurrentCol]}`
                             : "准备中..."}
                         </span>
                       )}
@@ -6075,7 +6067,7 @@ export function KnowledgeBasePage({ backHref, backLabel, variant = "cyber" }: Kn
                               <TableCell className="sticky left-0 z-10 bg-muted/50 font-medium text-foreground whitespace-nowrap">{rowName}</TableCell>
                               {tableFillCols.map((_, colIdx) => {
                                 const cellKey = `${rowIdx}||${colIdx}`
-                                const isCurrent = tableFillCurrentCell?.rowIdx === rowIdx && tableFillCurrentCell?.colIdx === colIdx
+                                const isCurrent = tableFillCurrentCol === colIdx
                                 const val = tableFillData[cellKey]
                                 return (
                                   <TableCell
@@ -6414,7 +6406,7 @@ export function KnowledgeBasePage({ backHref, backLabel, variant = "cyber" }: Kn
                     }`}
                   >
                     <div className="font-medium">⚡ 快速模式</div>
-                    <div className="mt-0.5 text-xs text-muted-foreground">每格约 2-4 秒，turbo 模型，适合资料充足的知识库</div>
+                    <div className="mt-0.5 text-xs text-muted-foreground">按列检索，qwen-plus 填写，适合资料充足的知识库</div>
                   </button>
                   <button
                     type="button"
@@ -6426,7 +6418,7 @@ export function KnowledgeBasePage({ backHref, backLabel, variant = "cyber" }: Kn
                     }`}
                   >
                     <div className="font-medium">🔍 深度模式</div>
-                    <div className="mt-0.5 text-xs text-muted-foreground">每格约 8-15 秒，plus 模型 + 扩展检索，覆盖更多内容</div>
+                    <div className="mt-0.5 text-xs text-muted-foreground">按列扩展检索，覆盖更多内容，比快速模式稍慢</div>
                   </button>
                 </div>
               </div>
@@ -6434,9 +6426,9 @@ export function KnowledgeBasePage({ backHref, backLabel, variant = "cyber" }: Kn
                 <div className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
                   共 <strong>{parseTableNames(tableFillColumnsInput).length}</strong> 列 ×{" "}
                   <strong>{parseTableNames(tableFillRowsInput).length}</strong> 行 ={" "}
-                  <strong>{parseTableNames(tableFillColumnsInput).length * parseTableNames(tableFillRowsInput).length}</strong> 个单元格，AI 将逐一检索填写。
-                  每格约 {tableFillMode === "fast" ? "2-4" : "8-15"} 秒，预计总耗时约{" "}
-                  <strong>{Math.round(parseTableNames(tableFillColumnsInput).length * parseTableNames(tableFillRowsInput).length * (tableFillMode === "fast" ? 3 : 12) / 60)}</strong> 分钟。
+                  <strong>{parseTableNames(tableFillColumnsInput).length * parseTableNames(tableFillRowsInput).length}</strong> 个单元格，AI 将按列检索填写。
+                  每列约 {tableFillMode === "fast" ? "4-8" : "8-15"} 秒，预计总耗时约{" "}
+                  <strong>{Math.max(1, Math.round(parseTableNames(tableFillColumnsInput).length * (tableFillMode === "fast" ? 6 : 12) / 60))}</strong> 分钟。
                 </div>
               )}
               </div>

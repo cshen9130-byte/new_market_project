@@ -1130,7 +1130,68 @@ function stripHtml(html: string) {
     .trim()
 }
 
+export type KnowledgeFilePage = { num: number; text: string }
+
+type ExtractCacheEntry = {
+  mtimeMs: number
+  size: number
+  text: string
+  pages?: KnowledgeFilePage[]
+}
+
+const EXTRACT_CACHE_MAX = 48
+const extractCache = new Map<string, ExtractCacheEntry>()
+
+function rememberExtract(key: string, entry: ExtractCacheEntry) {
+  if (extractCache.has(key)) extractCache.delete(key)
+  extractCache.set(key, entry)
+  while (extractCache.size > EXTRACT_CACHE_MAX) {
+    const oldest = extractCache.keys().next().value
+    if (oldest == null) break
+    extractCache.delete(oldest)
+  }
+}
+
+async function readCachedExtract(absolutePath: string, kind: "text" | "pages"): Promise<ExtractCacheEntry | null> {
+  const key = `${absolutePath}|${kind}`
+  const cached = extractCache.get(key)
+  if (!cached) return null
+  try {
+    const stat = await fs.stat(absolutePath)
+    if (cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      extractCache.delete(key)
+      extractCache.set(key, cached)
+      return cached
+    }
+  } catch {
+    extractCache.delete(key)
+  }
+  return null
+}
+
+async function writeCachedExtract(absolutePath: string, kind: "text" | "pages", text: string, pages?: KnowledgeFilePage[]) {
+  try {
+    const stat = await fs.stat(absolutePath)
+    rememberExtract(`${absolutePath}|${kind}`, {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      text,
+      pages,
+    })
+  } catch {
+    // Cache is only a speed-up. A missing file still returns the extract we already have.
+  }
+}
+
 async function readChatDocumentText(absolutePath: string, extension: string) {
+  const cached = await readCachedExtract(absolutePath, "text")
+  if (cached) return cached.text
+  const text = await readChatDocumentTextUncached(absolutePath, extension)
+  await writeCachedExtract(absolutePath, "text", text)
+  return text
+}
+
+async function readChatDocumentTextUncached(absolutePath: string, extension: string) {
   if (extension === ".pdf") {
     const buffer = await fs.readFile(absolutePath)
     const parser = new PDFParse({ data: buffer, CanvasFactory })
@@ -1197,10 +1258,19 @@ async function readChatDocumentText(absolutePath: string, extension: string) {
 
 export { readChatDocumentText as readFileDocumentText }
 
-export type KnowledgeFilePage = { num: number; text: string }
-
 /** Read a knowledge file with page breaks kept, so answers can cite a page. */
 export async function readKnowledgeFilePages(absolutePath: string, extension: string): Promise<{
+  pages: KnowledgeFilePage[]
+  text: string
+}> {
+  const cached = await readCachedExtract(absolutePath, "pages")
+  if (cached?.pages) return { pages: cached.pages, text: cached.text }
+  const read = await readKnowledgeFilePagesUncached(absolutePath, extension)
+  await writeCachedExtract(absolutePath, "pages", read.text, read.pages)
+  return read
+}
+
+async function readKnowledgeFilePagesUncached(absolutePath: string, extension: string): Promise<{
   pages: KnowledgeFilePage[]
   text: string
 }> {
