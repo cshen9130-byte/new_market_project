@@ -70,6 +70,7 @@ export function InvestmentNoteAssociationDialog({
   const [navPresence, setNavPresence] = useState<Record<string, boolean> | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
+  const searchSeqRef = useRef(0)
 
   /**
    * Keep a ref that always holds the latest initialAssociations without adding it
@@ -80,12 +81,13 @@ export function InvestmentNoteAssociationDialog({
   const initialAssociationsRef = useRef(initialAssociations)
   useEffect(() => { initialAssociationsRef.current = initialAssociations })
 
-  // Reset dialog state only when it transitions from closed → open.
+  // Reset dialog state when it opens or closes so leftover keywords cannot retrigger search.
   useEffect(() => {
-    if (!open) return
-    setCategory("私募基金")
+    abortRef.current?.abort()
     setKeyword("")
     setSearchKeyword("")
+    if (!open) return
+    setCategory("私募基金")
     setSelected(initialAssociationsRef.current.map((item) => ({ ...item })))
     setShareClassMap({})
     setExpandedParents(new Set())
@@ -150,27 +152,76 @@ export function InvestmentNoteAssociationDialog({
       abortRef.current?.abort()
       const controller = new AbortController()
       abortRef.current = controller
+      const seq = ++searchSeqRef.current
 
       setLoading(true)
       try {
-        // Run both searches in parallel: AMAC/BFL list + team data (which resolves
-        // email-discovered A/B/C class products like BLF14C via its proven name-matching engine).
-        const [res, tdRes] = await Promise.all([
-          fetch(
-            `/ma/api/private-funds/list?page=1&pageSize=50&keyword=${encodeURIComponent(q)}`,
+        const keyword = q.trim()
+        // Keyword search uses the same fast picker as the header search box.
+        // Empty keyword still browses the AMAC list so the dialog has a default page.
+        if (keyword) {
+          const res = await fetch(
+            `/ma/api/private-funds/association-search?q=${encodeURIComponent(keyword)}&limit=40`,
             { signal: controller.signal },
-          ),
-          // Only search team data when there is an explicit keyword (avoids flooding
-          // the default empty-keyword view with all 14+ team-data products).
-          q.trim()
-            ? fetch(
-                `/ma/api/ops/team-data/list?keyword=${encodeURIComponent(q)}&pageSize=100`,
-                { signal: controller.signal },
-              )
-            : Promise.resolve(null),
-        ])
+          )
+          if (controller.signal.aborted || seq !== searchSeqRef.current) return
+          if (!res.ok) {
+            setFundRows([])
+            setShareClassMap({})
+            return
+          }
+          const payload = (await res.json()) as {
+            products?: Array<{
+              beian_hao?: string
+              product_name?: string
+              has_nav?: boolean | null
+            }>
+          }
+          if (controller.signal.aborted || seq !== searchSeqRef.current) return
 
-        if (controller.signal.aborted) return
+          const rows: FundRow[] = []
+          const seen = new Set<string>()
+          const navPatch: Record<string, boolean> = {}
+          for (const row of payload.products ?? []) {
+            const beian = (row.beian_hao || "").trim()
+            const name = (row.product_name || "").trim()
+            if (!beian || !name) continue
+            const key = beian.toUpperCase()
+            if (seen.has(key)) continue
+            seen.add(key)
+            rows.push({ beian_hao: beian, product_name: name })
+            if (row.has_nav === true || row.has_nav === false) navPatch[key] = row.has_nav
+          }
+          setFundRows(rows)
+          setShareClassMap({})
+          setExpandedParents(new Set())
+          if (Object.keys(navPatch).length > 0) {
+            setNavPresence((prev) => ({ ...(prev ?? {}), ...navPatch }))
+          }
+          // Show hits immediately; fill A/B/C expanders afterwards so typing stays fast.
+          if (!controller.signal.aborted && seq === searchSeqRef.current) setLoading(false)
+          if (rows.length > 0) {
+            const parents = rows.map((r) => r.beian_hao).join(",")
+            const scRes = await fetch(
+              `/ma/api/private-funds/share-classes?parents=${encodeURIComponent(parents)}`,
+              { signal: controller.signal },
+            )
+            if (!controller.signal.aborted && seq === searchSeqRef.current && scRes.ok) {
+              const scPayload = (await scRes.json()) as {
+                data?: Record<string, ShareClassRow[]>
+              }
+              setShareClassMap(scPayload.data ?? {})
+            }
+          }
+          return
+        }
+
+        const res = await fetch(
+          `/ma/api/private-funds/list?page=1&pageSize=50&keyword=`,
+          { signal: controller.signal },
+        )
+
+        if (controller.signal.aborted || seq !== searchSeqRef.current) return
 
         if (!res.ok) {
           setFundRows([])
@@ -179,27 +230,9 @@ export function InvestmentNoteAssociationDialog({
         }
 
         const payload = (await res.json()) as { data?: FundRow[] }
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || seq !== searchSeqRef.current) return
 
         const rows: FundRow[] = Array.isArray(payload.data) ? [...payload.data] : []
-
-        // Merge in team-data results — adds email-discovered A/B/C class products
-        // (e.g. BLF14C) that the AMAC/BFL search would miss.
-        if (tdRes?.ok) {
-          const tdPayload = (await tdRes.json()) as {
-            data?: Array<{ beian_hao: string | null; product_name: string }>
-          }
-          if (!controller.signal.aborted && Array.isArray(tdPayload.data)) {
-            const seen = new Set(rows.map((r) => r.beian_hao.toUpperCase()))
-            for (const td of tdPayload.data) {
-              const beian = (td.beian_hao ?? "").trim()
-              if (!beian || seen.has(beian.toUpperCase())) continue
-              seen.add(beian.toUpperCase())
-              rows.push({ beian_hao: beian, product_name: td.product_name || beian })
-            }
-          }
-        }
-
         setFundRows(rows)
         setExpandedParents(new Set())
 
@@ -210,7 +243,7 @@ export function InvestmentNoteAssociationDialog({
             `/ma/api/private-funds/share-classes?parents=${encodeURIComponent(parents)}`,
             { signal: controller.signal },
           )
-          if (!controller.signal.aborted && scRes.ok) {
+          if (!controller.signal.aborted && seq === searchSeqRef.current && scRes.ok) {
             const scPayload = (await scRes.json()) as {
               data?: Record<string, ShareClassRow[]>
             }
@@ -221,14 +254,29 @@ export function InvestmentNoteAssociationDialog({
         }
       } catch (e) {
         if (e instanceof Error && e.name === "AbortError") return
+        if (seq !== searchSeqRef.current) return
         setFundRows([])
         setShareClassMap({})
       } finally {
-        if (!controller.signal.aborted) setLoading(false)
+        if (!controller.signal.aborted && seq === searchSeqRef.current) setLoading(false)
       }
     },
     [category],
   )
+
+  // Search as the user types, matching the header search debounce.
+  useEffect(() => {
+    if (!open) return
+    const next = keyword.trim()
+    if (category === EXTRACTED_SOURCE) {
+      setSearchKeyword(next)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setSearchKeyword(next)
+    }, 220)
+    return () => window.clearTimeout(timer)
+  }, [open, keyword, category])
 
   useEffect(() => {
     if (!open) return
@@ -287,7 +335,7 @@ export function InvestmentNoteAssociationDialog({
   const selectedKeys = useMemo(() => new Set(selected.map(associationKey)), [selected])
 
   const filteredExtracted = useMemo(() => {
-    const q = searchKeyword.trim().toLowerCase()
+    const q = keyword.trim().toLowerCase()
     if (!q) return extractedProducts
     return extractedProducts.filter((item) =>
       [item.name, item.recordNo, item.sourceFile]
@@ -296,7 +344,7 @@ export function InvestmentNoteAssociationDialog({
         .toLowerCase()
         .includes(q),
     )
-  }, [extractedProducts, searchKeyword])
+  }, [extractedProducts, keyword])
 
   function associationFromExtracted(item: InvestmentNoteExtractedProduct): InvestmentNoteAssociation {
     return {
@@ -456,7 +504,7 @@ export function InvestmentNoteAssociationDialog({
                   onKeyDown={(e) => {
                     if (e.key === "Enter") handleSearchSubmit()
                   }}
-                  placeholder="请输入名称，回车搜索"
+                  placeholder="请输入名称搜索"
                   className="h-9 w-full rounded border border-zinc-200 bg-white pl-3 pr-9 text-sm placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-ring"
                 />
                 <button

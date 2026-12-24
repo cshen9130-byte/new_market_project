@@ -603,6 +603,58 @@ export async function searchPrivateFundProductsForFastPicker(
 }
 
 /**
+ * Association dialog search: same fast picker as the header box, plus exact
+ * register-code hits so share-class codes like BLF14C stay findable.
+ */
+export async function searchPrivateFundProductsForAssociation(
+  q: string,
+  limit = 40,
+): Promise<PrivateFundPickerResult[]> {
+  const trimmed = q.trim()
+  if (!trimmed) return []
+
+  const code = normalizeRegisterCode(trimmed)
+  const codes = new Set<string>()
+  if (code) {
+    codes.add(code)
+    const shareClass = shareClassFromRegisterCode(code)
+    const base = shareClass ? stripShareClassFromRegisterCode(code) : code
+    if (base) {
+      codes.add(base)
+      if (base.startsWith("S") && base.length > 1) codes.add(base.slice(1))
+      else codes.add(`S${base}`)
+    }
+  }
+
+  const [pickerHits, registerHits] = await Promise.all([
+    searchPrivateFundProductsForFastPicker(trimmed, limit),
+    codes.size > 0 ? searchProductsByRegister(Array.from(codes), 20) : Promise.resolve([]),
+  ])
+  if (!code) return pickerHits
+  const exact: PrivateFundPickerResult[] = []
+  const related: PrivateFundPickerResult[] = []
+  for (const row of registerHits) {
+    const beian = row.beian_hao?.trim()
+    const name = row.product_name?.trim()
+    if (!beian || !name) continue
+    const next = { ...row, beian_hao: beian, product_name: name }
+    if (beian.toUpperCase() === code) exact.push(next)
+    else related.push(next)
+  }
+
+  const merged: PrivateFundPickerResult[] = []
+  const seen = new Set<string>()
+  for (const row of [...exact, ...pickerHits, ...related]) {
+    const key = row.beian_hao.trim().toUpperCase()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    merged.push(row)
+    if (merged.length >= limit) break
+  }
+  return merged
+}
+
+/**
  * Picker search for private fund products.
  * Keeps A/B/C share classes separate; synthesizes tiered variants when only the base fund exists.
  * Prefer searchPrivateFundProductsForAutocomplete for typing UIs.
