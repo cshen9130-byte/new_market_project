@@ -2,7 +2,7 @@ import { allListedCffexIndexContracts } from "@/lib/client/cffex-expiry"
 import { INDEX_FUTURES, type CtpCandle, type CtpTick } from "@/lib/client/ctp-market"
 import { allWeatherHqSymbols } from "@/lib/server/all-weather-prices"
 import { attachEastmoneyBooks } from "@/lib/server/eastmoney-futures-book"
-import { fetchSinaFuturesQuotes, parseSinaFuturesHq } from "@/lib/server/sina-futures-hq"
+import { fetchSinaFuturesQuotes } from "@/lib/server/sina-futures-hq"
 
 const SINA_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
@@ -52,10 +52,6 @@ async function sinaGet(url: string, referer: string) {
   })
   if (!res.ok) throw new Error(`sina ${res.status}`)
   return res.text()
-}
-
-function parseHq(text: string) {
-  return parseSinaFuturesHq(text)
 }
 
 function candlesFromMinLine(rows: string[][], fallbackDate: string) {
@@ -112,14 +108,19 @@ function mergeLiveBar(candles: CtpCandle[], quote: CtpTick, date: string | null)
   return next
 }
 
-async function fetchProduct(product: ProductCode, name: string, quotes: ReturnType<typeof parseHq>) {
+async function fetchProduct(product: ProductCode, name: string, quotes: Map<string, CtpTick>) {
   const symbol = SINA_SYMBOL[product]
   const quote = quotes.get(symbol)
-  const text = await sinaGet(
-    `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/_=/InnerFuturesNewService.getMinLine?symbol=${symbol}`,
-    `https://finance.sina.com.cn/futures/quotes/${symbol}.shtml`,
-  )
-  const rows = parseJsonp(text)
+  let rows: string[][] = []
+  try {
+    const text = await sinaGet(
+      `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/_=/InnerFuturesNewService.getMinLine?symbol=${symbol}`,
+      `https://finance.sina.com.cn/futures/quotes/${symbol}.shtml`,
+    )
+    rows = parseJsonp(text)
+  } catch {
+    rows = []
+  }
   const date = quote?.trade_date || rows[0]?.[6] || new Date().toISOString().slice(0, 10)
   let candles = candlesFromMinLine(rows, date)
   const tick: CtpTick = quote
@@ -179,13 +180,11 @@ async function loadBaseBundle(): Promise<CffexRealtimeBundle> {
   inflight = (async () => {
     const listed = allListedCffexIndexContracts()
     const extraSymbols = allWeatherHqSymbols()
-    const hqIds = [
-      ...INDEX_FUTURES.map((item) => `nf_${SINA_SYMBOL[item.product]}`),
-      ...listed.map((symbol) => `nf_${symbol}`),
-      ...extraSymbols.map((symbol) => `nf_${symbol}`),
-    ]
-    const hqText = await sinaGet(`https://hq.sinajs.cn/list=${hqIds.join(",")}`, "https://finance.sina.com.cn")
-    const quotes = parseHq(hqText)
+    const quotes = await fetchSinaFuturesQuotes([
+      ...INDEX_FUTURES.map((item) => SINA_SYMBOL[item.product]),
+      ...listed,
+      ...extraSymbols,
+    ])
     const products = await Promise.all(INDEX_FUTURES.map((item) => fetchProduct(item.product, item.name, quotes)))
     const extra: Record<string, CtpTick> = {}
     for (const [symbol, quote] of quotes) extra[symbol] = toTick(quote)

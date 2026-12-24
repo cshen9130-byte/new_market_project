@@ -116,20 +116,33 @@ export async function fetchSinaFuturesQuotes(symbols: string[]) {
   const requested = symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)
   const unique = [...new Set(requested.flatMap(hqSymbolAliases))]
   if (!unique.length) return new Map<string, CtpTick>()
-  const text = await sinaGet(
-    `https://hq.sinajs.cn/list=${unique.map((symbol) => `nf_${symbol}`).join(",")}`,
-    "https://finance.sina.com.cn",
-  )
-  const parsed = parseSinaFuturesHq(text)
+  let parsed = new Map<string, CtpTick>()
+  try {
+    const text = await sinaGet(
+      `https://hq.sinajs.cn/list=${unique.map((symbol) => `nf_${symbol}`).join(",")}`,
+      "https://finance.sina.com.cn",
+    )
+    parsed = parseSinaFuturesHq(text)
+  } catch {
+    // Production host is often 403 on hq.sinajs.cn; Eastmoney still has the ticks.
+  }
   const out = new Map(parsed)
   for (const raw of requested) {
-    if (out.has(raw)) continue
+    if (out.get(raw)?.last) continue
     for (const alt of hqSymbolAliases(raw)) {
       const quote = parsed.get(alt)
       if (quote?.last) {
         out.set(raw, { ...quote, symbol: raw })
         break
       }
+    }
+  }
+  const missing = requested.filter((symbol) => out.get(symbol)?.last == null)
+  if (missing.length) {
+    const { fetchEastmoneyFuturesTicks } = await import("@/lib/server/eastmoney-futures-book")
+    const extra = await fetchEastmoneyFuturesTicks(missing)
+    for (const [symbol, quote] of extra) {
+      if (quote.last) out.set(symbol, { ...quote, symbol })
     }
   }
   const { attachEastmoneyBooks } = await import("@/lib/server/eastmoney-futures-book")

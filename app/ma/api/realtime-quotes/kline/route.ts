@@ -67,8 +67,13 @@ export async function GET(req: Request) {
       const [candles, quote] = await Promise.all([getNhciKline(tf), getNhciQuote()])
       return NextResponse.json({ ok: true, symbol: NHCI_SYMBOL, interval: tf, candles, quote })
     }
-    const [candles, quotes] = await Promise.all([getCffexKline(one, tf, { history }), fetchSinaFuturesQuotes([one])])
-    const quote = quotes.get(one) || null
+    const candles = await getCffexKline(one, tf, { history })
+    let quote = null
+    try {
+      quote = (await fetchSinaFuturesQuotes([one])).get(one) || null
+    } catch {
+      quote = null
+    }
     return NextResponse.json({ ok: true, symbol: one, interval: tf, candles, quote })
   } catch (err) {
     return NextResponse.json(

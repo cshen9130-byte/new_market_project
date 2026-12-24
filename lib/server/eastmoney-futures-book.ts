@@ -65,6 +65,8 @@ type EmQt = {
   fzjsj?: number | string
   rzjsj?: number | string
   j?: number | string
+  vol?: number | string
+  utime?: number | string
 }
 
 function px(value: number | string | undefined | null): number | null {
@@ -136,7 +138,7 @@ export function parseEastmoneyFuturesQt(qt: EmQt, symbol: string): CtpTick | nul
     ask: asks[0]?.price ?? null,
     bid_volume: bids[0]?.volume ?? null,
     ask_volume: asks[0]?.volume ?? null,
-    volume: null,
+    volume: vol(qt.vol),
     open_interest: vol(qt.ccl) ?? px(qt.ccl),
     pre_settlement: px(qt.fzjsj) ?? px(qt.rzjsj),
     pre_close: px(qt.fzjsj) ?? px(qt.rzjsj),
@@ -148,27 +150,48 @@ export function parseEastmoneyFuturesQt(qt: EmQt, symbol: string): CtpTick | nul
     asks,
     update_time: clockFromJysj(qt.jysj),
     update_millis: 0,
+    trade_date: tradeDateFromUtime(qt.utime),
   }
+}
+
+function tradeDateFromUtime(raw: number | string | undefined) {
+  const unix = Number(raw)
+  if (!Number.isFinite(unix) || unix <= 0) return null
+  const ms = unix < 1e12 ? unix * 1000 : unix
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(ms))
 }
 
 function instrumentIds(symbol: string) {
   const u = symbol.trim().toUpperCase()
+  const continuous = u.match(/^([A-Z]{1,3})0$/)
   const m = u.match(/^([A-Z]{1,3})(\d{3,4})$/)
-  const aliases = m
-    ? m[2].length === 3
-      ? [u, `${m[1]}2${m[2]}`]
-      : m[2].length === 4 && m[2].startsWith("2")
-        ? [u, `${m[1]}${m[2].slice(1)}`]
-        : [u]
-    : u
-      ? [u]
-      : []
+  const aliases = continuous
+    ? [`${continuous[1]}M`, u]
+    : m
+      ? m[2].length === 3
+        ? [u, `${m[1]}2${m[2]}`]
+        : m[2].length === 4 && m[2].startsWith("2")
+          ? [u, `${m[1]}${m[2].slice(1)}`]
+          : [u]
+      : u
+        ? [u]
+        : []
   const out: string[] = []
   for (const alias of aliases) {
     const lower = alias.toLowerCase()
     if (!out.includes(lower)) out.push(lower)
   }
   return out
+}
+
+/** Eastmoney futsse ids: listed `ih2701`, Sina continuous `IH0` → `ihm`. */
+export function eastmoneyQuoteIds(symbol: string) {
+  return instrumentIds(symbol)
 }
 
 async function fetchQt(market: number, instrument: string) {
@@ -186,27 +209,53 @@ async function fetchQt(market: number, instrument: string) {
   return json.qt || null
 }
 
-export async function fetchEastmoneyFuturesBook(symbol: string): Promise<CtpTick | null> {
+const quoteCache = new Map<string, CacheEntry>()
+
+async function loadEastmoneyTick(symbol: string, requireBook: boolean): Promise<CtpTick | null> {
   const key = symbol.trim().toUpperCase()
-  const hit = cache.get(key)
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.tick
   const market = eastmoneyMarketOf(key)
-  if (!market || market === MARKET_ID.CFFEX) {
-    cache.set(key, { at: Date.now(), tick: null })
-    return null
-  }
+  if (!market) return null
+  if (requireBook && market === MARKET_ID.CFFEX) return null
   let tick: CtpTick | null = null
   try {
     for (const id of instrumentIds(key)) {
       const qt = await fetchQt(market, id)
       if (!qt) continue
       tick = parseEastmoneyFuturesQt(qt, key)
-      if (tick && (bookLevelCount(tick.bids) > 0 || bookLevelCount(tick.asks) > 0)) break
+      if (!tick) continue
+      if (!requireBook || bookLevelCount(tick.bids) > 0 || bookLevelCount(tick.asks) > 0) break
       tick = null
     }
   } catch {
     tick = null
   }
+  return tick
+}
+
+export async function fetchEastmoneyFuturesTick(symbol: string): Promise<CtpTick | null> {
+  const key = symbol.trim().toUpperCase()
+  const hit = quoteCache.get(key)
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.tick
+  const tick = await loadEastmoneyTick(key, false)
+  quoteCache.set(key, { at: Date.now(), tick })
+  return tick
+}
+
+export async function fetchEastmoneyFuturesTicks(symbols: string[]): Promise<Map<string, CtpTick>> {
+  const unique = [...new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))]
+  const out = new Map<string, CtpTick>()
+  await mapPool(unique, 6, async (symbol) => {
+    const tick = await fetchEastmoneyFuturesTick(symbol)
+    if (tick?.last) out.set(symbol, tick)
+  })
+  return out
+}
+
+export async function fetchEastmoneyFuturesBook(symbol: string): Promise<CtpTick | null> {
+  const key = symbol.trim().toUpperCase()
+  const hit = cache.get(key)
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.tick
+  const tick = await loadEastmoneyTick(key, true)
   cache.set(key, { at: Date.now(), tick })
   return tick
 }

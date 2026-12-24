@@ -1,19 +1,10 @@
 import { cffexQuoteSymbolsToFetch } from "@/lib/client/cffex-expiry"
 import type { CtpTick } from "@/lib/client/ctp-market"
 import { getCffexKline } from "@/lib/server/cffex-kline"
+import { fetchEastmoneyFuturesTick } from "@/lib/server/eastmoney-futures-book"
 import { sinaGet } from "@/lib/server/sina-fetch"
 import { parseSinaFuturesHq } from "@/lib/server/sina-futures-hq"
 import { getCffexDailySettles } from "@/lib/server/cffex-daily-settle"
-
-const EM_UT = "b2884a393a59ad64002292a3e90d46a5"
-const EM_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-
-function num(value: string | number | undefined) {
-  if (value == null || value === "" || value === "-") return null
-  const n = Number(value)
-  return Number.isFinite(n) ? n : null
-}
 
 function shanghaiYmd(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", {
@@ -22,12 +13,6 @@ function shanghaiYmd(now = new Date()) {
     month: "2-digit",
     day: "2-digit",
   }).format(now)
-}
-
-function ymdFromUnix(unix: number) {
-  if (!(unix > 0)) return null
-  const ms = unix < 1e12 ? unix * 1000 : unix
-  return shanghaiYmd(new Date(ms))
 }
 
 function parseHq(text: string) {
@@ -44,37 +29,7 @@ async function fetchHq(symbols: string[], referer: string) {
 }
 
 async function fetchEastMoney(symbol: string): Promise<CtpTick | null> {
-  const url =
-    `https://push2.eastmoney.com/api/qt/stock/get?secid=220.${encodeURIComponent(symbol)}` +
-    `&ut=${EM_UT}&invt=2&fltt=2&fields=f43,f46,f47,f57,f60,f86,f133`
-  const res = await fetch(url, {
-    cache: "no-store",
-    headers: {
-      "User-Agent": EM_UA,
-      Referer: "https://quote.eastmoney.com/",
-    },
-  })
-  if (!res.ok) return null
-  const json = (await res.json()) as { data?: Record<string, unknown> | null }
-  const data = json.data
-  if (!data) return null
-  const last = num(data.f43 as number)
-  if (last == null) return null
-  const settle = num(data.f60 as number)
-  return {
-    symbol,
-    last,
-    bid: null,
-    ask: null,
-    volume: num(data.f47 as number),
-    open_interest: num(data.f133 as number),
-    pre_settlement: settle,
-    pre_close: settle,
-    open: num(data.f46 as number),
-    update_time: null,
-    update_millis: 0,
-    trade_date: ymdFromUnix(Number(data.f86) || 0),
-  }
+  return fetchEastmoneyFuturesTick(symbol)
 }
 
 function emptyTick(symbol: string): CtpTick {
@@ -131,14 +86,15 @@ export async function getCffexListedQuotes() {
   inflight = (async () => {
     const symbols = cffexQuoteSymbolsToFetch()
     const next: Record<string, CtpTick> = {}
+    let hqBlocked = false
     try {
       const batch = await fetchHq(symbols, "https://finance.sina.com.cn")
       for (const [symbol, quote] of batch) next[symbol] = quote
     } catch {
-      // individual sources below
+      hqBlocked = true
     }
 
-    const missingHq = symbols.filter((symbol) => next[symbol]?.last == null)
+    const missingHq = hqBlocked ? [] : symbols.filter((symbol) => next[symbol]?.last == null)
     await Promise.all(
       missingHq.map(async (symbol) => {
         try {
