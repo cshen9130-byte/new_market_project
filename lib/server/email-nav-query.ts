@@ -7,8 +7,10 @@ import { gapCrossesCnStatutoryHoliday, isChinaTradingDay } from "@/lib/server/ch
 import { ensureEmailNavTable } from "@/lib/server/email-nav-pg"
 import {
   canonicalizeEmailProductCode,
+  fundNameKey,
   isBogusYearProductCode,
   isPlausibleEmailProductCode,
+  shareClassLetterFromName,
   shareClassProductCodesMatch,
   stripShareClassFromProductCode,
   sqlFundNameMatch,
@@ -553,8 +555,9 @@ function extractEmbeddedProductCodes(...parts: Array<string | null | undefined>)
 
 function fundSerialSuffix(name: string): string {
   const base = name
+    .replace(/[ABC]类(?:份额)?$/u, "")
     .replace(/(私募证券投资基金|私募基金|证券投资基金|投资基金)$/u, "")
-    .replace(/[ABC]类$/u, "")
+    .replace(/份额$/u, "")
     .replace(/\s+/g, "")
     .trim()
   return base.match(/[一二三四五六七八九十百千0-9]+号$/u)?.[0] ?? ""
@@ -563,12 +566,22 @@ function fundSerialSuffix(name: string): string {
 function nameMatchesAlias(fundName: string | null, aliases: string[]): boolean {
   const name = (fundName ?? "").trim()
   if (!name) return false
+  // AMAC / 跟踪 names keep the legal suffix and 份额
+  // (`添禄投资添增2000二号私募证券投资基金C类份额`). Citics 【基金净值】
+  // stores the short class name (`添禄投资添增2000二号C类`). Raw prefix
+  // matching misses that pair, and the serial check then sees 二号 vs "".
+  const nameKey = fundNameKey(name) ?? name
+  const nameClass = shareClassLetterFromName(name)
   return aliases.some((alias) => {
     const a = alias.trim()
     if (!a) return false
+    const aliasKey = fundNameKey(a) ?? a
     // 诚奇睿盈对冲 must not absorb 诚奇睿盈对冲2号.
-    if (fundSerialSuffix(name) !== fundSerialSuffix(a)) return false
-    return name === a || name.startsWith(a) || a.startsWith(name)
+    if (fundSerialSuffix(nameKey) !== fundSerialSuffix(aliasKey)) return false
+    const aliasClass = shareClassLetterFromName(a)
+    if (nameClass && aliasClass && nameClass !== aliasClass) return false
+    return nameKey === aliasKey || nameKey.startsWith(aliasKey) || aliasKey.startsWith(nameKey)
+      || name === a || name.startsWith(a) || a.startsWith(name)
   })
 }
 
