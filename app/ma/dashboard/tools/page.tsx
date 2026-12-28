@@ -1,5 +1,5 @@
 import Link from "next/link"
-import { Activity, BarChart2, FileScan, FileSpreadsheet, FileText, Mail, PieChart, Wrench } from "lucide-react"
+import { Activity, BarChart2, FileScan, FileSpreadsheet, FileText, LineChart, Mail, PieChart, Wrench } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -10,6 +10,13 @@ const toolCards = [
     description: "上传 xlsx/csv 等净值文件，自动识别列名与日期格式，并转换到上传净值模版。",
     href: "/ma/dashboard/tools/nav-cleaner",
     icon: FileSpreadsheet,
+    actionLabel: "打开小工具",
+  },
+  {
+    title: "净值图提取",
+    description: "拖入净值或收益曲线图，自动还原日期与净值序列，并下载 Excel。",
+    href: "/ma/dashboard/tools/nav-chart-extract",
+    icon: LineChart,
     actionLabel: "打开小工具",
   },
   {

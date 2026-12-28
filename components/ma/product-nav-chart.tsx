@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import ReactECharts from "echarts-for-react"
-import { RefreshCw } from "lucide-react"
+import { Download, RefreshCw } from "lucide-react"
 import { AccountOverviewTable } from "@/components/ma/account-overview-table"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { momBookName } from "@/lib/ma/mom-book"
+import { downloadProductNavExcel } from "@/lib/ma/product-nav-excel"
 import { getActiveMomBook } from "@/lib/ma/risk-report-source"
 
 function readMomDraft(field: string, fallback: string): string {
@@ -151,6 +152,8 @@ export default function ProductNavChart({ productCode, height = 360, navCurveOnl
     if (variant === "account") return ""
     return readMomDraft("productName", momBookName(getActiveMomBook()))
   })
+  const [accountNo, setAccountNo] = useState("")
+  const [downloadingNav, setDownloadingNav] = useState(false)
   const [openDate, setOpenDate] = useState(() => {
     if (variant === "account") return ""
     return readMomDraft("openDate", "")
@@ -273,9 +276,10 @@ export default function ProductNavChart({ productCode, height = 360, navCurveOnl
     let stop = false
     fetch("/ma/api/account-risk/product-elements")
       .then((r) => r.json())
-      .then((j: Partial<AccountElements>) => {
+      .then((j: Partial<AccountElements> & { accountNo?: string }) => {
         if (stop) return
         setProductName(j.productName ?? "")
+        setAccountNo((j.accountNo ?? "").trim())
         setOpenDate(j.openDate ?? "")
         setShareClass(j.shareClass ?? "")
         setFeeStructure(j.feeStructure ?? "")
@@ -284,6 +288,7 @@ export default function ProductNavChart({ productCode, height = 360, navCurveOnl
       .catch(() => {
         if (stop) return
         setProductName("")
+        setAccountNo("")
         setOpenDate("")
         setShareClass("")
         setFeeStructure("")
@@ -532,6 +537,35 @@ export default function ProductNavChart({ productCode, height = 360, navCurveOnl
   }
 
   const reversedData = useMemo(() => [...normalizedData].reverse(), [normalizedData])
+
+  const downloadNavExcel = useCallback(async () => {
+    if (normalizedData.length === 0 || downloadingNav) return
+    setDownloadingNav(true)
+    try {
+      await downloadProductNavExcel(
+        normalizedData.map((point) => ({
+          date: point.date,
+          navNorm: point.navNorm,
+          dailyReturn: point.dailyReturn,
+          cumCapital: point.cumCapital,
+          pnl: point.pnl,
+          cumPnl: point.cumPnl,
+          netFlow: point.netFlow,
+        })),
+        {
+          productName: productName || (isAccount ? "" : momBookName(getActiveMomBook())),
+          accountLabel: isAccount ? accountNo : momBookName(getActiveMomBook()),
+          accountNo: isAccount ? accountNo : "",
+          includeEquity: isAccount,
+        },
+      )
+    } catch (e) {
+      console.error(e)
+      setError(e instanceof Error ? e.message : "净值导出失败")
+    } finally {
+      setDownloadingNav(false)
+    }
+  }, [accountNo, downloadingNav, isAccount, normalizedData, productName])
 
   // ── Monthly returns (from allData, rebased to annual start) ───────────
   const monthlyReturns = useMemo(() => {
@@ -1104,7 +1138,19 @@ export default function ProductNavChart({ productCode, height = 360, navCurveOnl
       {/* 右：统计概览 + 净值明细 并排在同一个卡片内 */}
       <Card>
         <CardHeader className="pb-2 pt-3">
-          <CardTitle className="text-base">数据明细</CardTitle>
+          <div className="flex items-center justify-between gap-3">
+            <CardTitle className="text-base">数据明细</CardTitle>
+            <button
+              type="button"
+              onClick={() => { void downloadNavExcel() }}
+              disabled={normalizedData.length === 0 || downloadingNav}
+              className="inline-flex items-center gap-1 rounded border border-input bg-background px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+              title="下载净值 Excel"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {downloadingNav ? "导出中…" : "下载净值"}
+            </button>
+          </div>
         </CardHeader>
         <CardContent className="px-3 pb-3 pt-0">
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3">

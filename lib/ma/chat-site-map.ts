@@ -75,6 +75,7 @@ export const CHAT_SITE_PAGES: ChatSitePage[] = [
   p("workbuddy-connector", "WorkBuddy连接器", "/ma/dashboard/settings?section=workbuddy-connector", "设置 → WorkBuddy连接器", "any", ["WorkBuddy", "MCP 连接器", "mcp.json"]),
 
   p("tool-nav-cleaner", "净值表识别及清洗", "/ma/dashboard/tools/nav-cleaner", "小工具 → 净值表识别及清洗", "any", ["NAV清洗", "净值清洗"]),
+  p("tool-nav-chart-extract", "净值图提取", "/ma/dashboard/tools/nav-chart-extract", "小工具 → 净值图提取", "any", ["净值图", "曲线提取", "NAV图"]),
   p("tool-send-email", "自动发邮件", "/ma/dashboard/tools/send-email", "小工具 → 自动发邮件", "any", ["发邮件"]),
   p("tool-valuation", "估值分析", "/ma/dashboard/tools/valuation", "小工具 → 估值分析", "any", []),
   p("tool-settlement", "结算单分析", "/ma/dashboard/tools/settlement-analysis", "小工具 → 结算单分析", "any", ["结算单"]),

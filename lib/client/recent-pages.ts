@@ -32,6 +32,7 @@ const PATH_META: Record<string, { title: string; description: string }> = {
   "/ma/dashboard/mom-analysis/anomaly-detection": { title: "异常检测", description: "MOM分析" },
   "/ma/dashboard/tools": { title: "小工具", description: "数据处理辅助工具" },
   "/ma/dashboard/tools/nav-cleaner": { title: "净值表识别及清洗", description: "小工具" },
+  "/ma/dashboard/tools/nav-chart-extract": { title: "净值图提取", description: "小工具" },
   "/ma/dashboard/tools/send-email": { title: "自动发邮件", description: "小工具" },
   "/ma/dashboard/tools/valuation": { title: "估值分析", description: "小工具" },
   "/ma/dashboard/tools/settlement-analysis": { title: "结算单分析", description: "小工具" },

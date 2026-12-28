@@ -26,6 +26,8 @@ function getPageContext(path: string, search = ""): string {
     return "当前页面：【自动发邮件】小工具。功能：为每位投顾配置定时发送任务，每天自动将最新逐日核算单 xlsx 附件发送至指定邮箱。支持多发送配置管理（可分别配置收件人、发送时间、邮件主题/正文、附件占位符[日期]/[投顾代码]/[文件名]）以及 SMTP 发件账号管理（支持腾讯企业邮箱/QQ/163/126/Gmail/Outlook 等）。"
   if (path.includes("/tools/nav-cleaner"))
     return "当前页面：【NAV 净值清洗】小工具。功能：上传基金净值 Excel/CSV 文件，自动检测异常数据、修正格式并导出标准化净值表。"
+  if (path.includes("/tools/nav-chart-extract"))
+    return "当前页面：【净值图提取】小工具。功能：拖入净值或收益曲线图（截图或 PDF），自动还原日期与净值序列，预览后下载 Excel。"
   if (path.includes("/tools/valuation-table-analysis"))
     return "当前页面：【估值表分析】小工具。功能：搜索并选择产品后，上传估值表（xls/xlsx）解析入库，与「私募基金 → 运维 → 估值表管理」一致，支持打开估值表页核对。"
   if (path.includes("/tools/valuation"))
@@ -35,7 +37,7 @@ function getPageContext(path: string, search = ""): string {
   if (path.includes("/tools/pdf-to-excel"))
     return "当前页面：【PDF 转 Excel】小工具。功能：上传基金估值表 PDF 或业绩 PDF（含业绩排名长图截图），提取表格并下载 Excel。估值表识别科目代码、科目名称等明细；业绩表识别基金简称、管理人、策略与收益列。纯图片截图会用 OCR，耗时更长。"
   if (path.includes("/tools"))
-    return "当前页面：【小工具集合】。包含：①自动发邮件（定时将投顾逐日核算单 xlsx 发送给指定收件人）；②NAV 净值清洗（上传并标准化基金净值数据）；③估值分析（上传估值表并输出持仓结构分析）；④结算单分析（上传结算单并输出持仓与策略分析）；⑤估值表分析（搜索产品后上传估值表解析入库）；⑥PDF 转 Excel（估值表或业绩 PDF 提取为 Excel）。"
+    return "当前页面：【小工具集合】。包含：①自动发邮件（定时将投顾逐日核算单 xlsx 发送给指定收件人）；②NAV 净值清洗（上传并标准化基金净值数据）；③净值图提取（拖入净值曲线图还原净值并下载）；④估值分析（上传估值表并输出持仓结构分析）；⑤结算单分析（上传结算单并输出持仓与策略分析）；⑥估值表分析（搜索产品后上传估值表解析入库）；⑦PDF 转 Excel（估值表或业绩 PDF 提取为 Excel）。"
   if (path.includes("/mom-analysis/carry-calc"))
     return "当前页面：【业绩报酬测算】。根据最新交易日累计盈亏，计算母层与子层业绩报酬及私募基金净业绩报酬。"
   if (path.includes("/mom-analysis/trader-analysis")) {
