@@ -1,8 +1,8 @@
 {
-  "versionCode": 8,
-  "versionName": "1.0.7",
-  "notes": "融航路径会记住，并只读取所选风控端里的账户。",
+  "versionCode": 10,
+  "versionName": "1.0.9",
+  "notes": "选中跟单账户后可以移除。已经跟上的仓不会自动平。",
   "url": "https://8.154.33.143/app/desk/mom-live-setup.exe",
-  "size": 28400090,
-  "sha256": "d02c4596b604262ee6e23635e5cdff28d23141333c1619c51089bbaff9d670a5"
+  "size": 28418643,
+  "sha256": "78ef99f073e6d6a3b4fc079b4881de89b79e090673feb0337017ea9b1fc16e60"
 }
