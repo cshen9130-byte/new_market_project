@@ -13,6 +13,7 @@ import { readFileDocumentText } from "@/lib/server/knowledge-base"
 import { readPdfTextWithCmaps } from "@/lib/server/pdf-text"
 import { extractPptxText, isPptxOpenXmlExtension } from "@/lib/server/pptx-text"
 import { getServerStoragePath } from "@/lib/server/storage"
+import { resolveDashScopeVisionModel } from "@/lib/server/dashscope-vision-model"
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"])
 const TEXT_EXTENSIONS = new Set([".txt", ".csv"])
@@ -69,8 +70,9 @@ async function suggestNameFromImage(buffer: Buffer, ext: string): Promise<string
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: process.env.DASHSCOPE_VISION_MODEL || "qwen-vl-plus",
+      model: resolveDashScopeVisionModel(),
       temperature: 0,
+      enable_thinking: false,
       messages: [
         {
           role: "user",

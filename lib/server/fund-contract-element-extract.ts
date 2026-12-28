@@ -21,6 +21,7 @@ import {
 } from "@/lib/server/share-class-product"
 import { getServerStoragePath } from "@/lib/server/storage"
 import { pdfParseLoadOptions, readPdfTextWithCmaps } from "@/lib/server/pdf-text"
+import { resolveDashScopeVisionModel } from "@/lib/server/dashscope-vision-model"
 import {
   formatFeePayFormula,
   formatTemporaryOpen,
@@ -169,7 +170,7 @@ function getDashScopeBaseUrl() {
 }
 
 function getVisionModel() {
-  return process.env.DASHSCOPE_VISION_MODEL || "qwen-vl-plus"
+  return resolveDashScopeVisionModel()
 }
 
 function mimeTypeForExtension(ext: string) {
@@ -196,6 +197,7 @@ async function extractTextFromImage(buffer: Buffer, ext: string): Promise<string
     body: JSON.stringify({
       model: getVisionModel(),
       temperature: 0,
+      enable_thinking: false,
       messages: [
         {
           role: "user",

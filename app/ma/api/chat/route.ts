@@ -9,6 +9,7 @@ import {
 import { formatTeamStrategyTreeForPrompt } from "@/lib/ma/team-strategy-tree"
 import { loadMergedTeamStrategyTree } from "@/lib/server/team-strategy-tree"
 import { getUserById } from "@/lib/server/users"
+import { resolveDashScopeVisionModel } from "@/lib/server/dashscope-vision-model"
 import type { User } from "@/lib/auth"
 
 export const runtime = "nodejs"
@@ -19,10 +20,7 @@ const DEEPSEEK_MODEL = "deepseek-chat"
 // DashScope OpenAI-compatible endpoint (used for vision queries)
 const DASHSCOPE_BASE =
   process.env.DASHSCOPE_BASE_URL || "https://dashscope.aliyuncs.com/compatible-mode/v1"
-// Override via DASHSCOPE_VISION_MODEL env var; qwen-vl-plus is the most widely
-// accessible vision model — qwen-vl-max-latest requires explicit activation in
-// the Aliyun Model Studio console (will error with "Access denied" if not enabled).
-const VISION_MODEL = process.env.DASHSCOPE_VISION_MODEL || "qwen-vl-plus"
+const VISION_MODEL = resolveDashScopeVisionModel()
 
 // ── Database schema digest injected into every system message ─────────────────
 const SCHEMA_NOTE = `
@@ -215,7 +213,12 @@ export async function POST(req: NextRequest) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${dashKey}`,
       },
-      body: JSON.stringify({ model: VISION_MODEL, messages: visionMessages, stream: true }),
+      body: JSON.stringify({
+        model: VISION_MODEL,
+        messages: visionMessages,
+        stream: true,
+        enable_thinking: false,
+      }),
     })
     if (!res.ok) {
       const raw = await res.text()

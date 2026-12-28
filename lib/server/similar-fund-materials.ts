@@ -20,6 +20,7 @@ import { isRonghangArchiveFilename } from "@/lib/server/ronghang-archive"
 import { analyzeRonghangDays, analyzeRonghangZipBuffer } from "@/lib/server/ronghang-zip-analysis"
 import { parseRonghangWorkbook } from "@/lib/server/ronghang-settlement-parse"
 import { parseValuationWorkbook, type ValuationAnalysis } from "@/lib/server/valuation-analyzer"
+import { resolveDashScopeVisionModel } from "@/lib/server/dashscope-vision-model"
 import * as XLSX from "xlsx"
 
 export const MAX_SIMILAR_FUND_MATERIAL_FILES = 15
@@ -609,6 +610,7 @@ async function visionJson(
     body: JSON.stringify({
       model,
       temperature: 0,
+      enable_thinking: false,
       max_tokens: 4000,
       messages: [{
         role: "user",
@@ -666,7 +668,7 @@ async function extractFromImage(buffer: Buffer, fileName: string): Promise<Parse
 
   const dataUrl = `data:${mime[ext] || "image/png"};base64,${buffer.toString("base64")}`
   const baseURL = process.env.DASHSCOPE_BASE_URL || "https://dashscope.aliyuncs.com/compatible-mode/v1"
-  const model = process.env.DASHSCOPE_VISION_MODEL || "qwen-vl-max"
+  const model = resolveDashScopeVisionModel()
   try {
     const axis = await visionJson(dataUrl, `只读这张私募收益/净值图的坐标轴。只输出 JSON：
 {"axis":"return_pct","y_min":0,"y_max":12,"x_first":"2025-12-31","x_last":"2026-09-17","x_ticks":["2025-12","2026-01","2026-08"],"curve_past_last_tick":true}
