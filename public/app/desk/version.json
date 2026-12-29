@@ -1,8 +1,8 @@
 {
-  "versionCode": 10,
-  "versionName": "1.0.9",
-  "notes": "选中跟单账户后可以移除。已经跟上的仓不会自动平。",
+  "versionCode": 12,
+  "versionName": "1.0.11",
+  "notes": "收盘后只取一次收盘账本，之后几乎不再拉交易服务器。",
   "url": "https://8.154.33.143/app/desk/mom-live-setup.exe",
-  "size": 28418643,
-  "sha256": "78ef99f073e6d6a3b4fc079b4881de89b79e090673feb0337017ea9b1fc16e60"
+  "size": 37140408,
+  "sha256": "03be38c9291d694b0d1f60f60d359093b837c4785fa352f03c8fdb8aa0de131d"
 }

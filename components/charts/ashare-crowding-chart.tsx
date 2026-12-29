@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import ReactECharts from "echarts-for-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { useChartAutoRefresh } from "@/hooks/use-chart-auto-refresh"
@@ -240,6 +240,9 @@ export default function AshareCrowdingChart() {
   const [overviewDays, setOverviewDays] = useState<1 | 5 | 20>(1)
   const [overviewSort, setOverviewSort] = useState<OverviewSort>("change")
   const [overviewDate, setOverviewDate] = useState<string>("")
+  const overviewDateRef = useRef(overviewDate)
+  const overviewDateFromApi = useRef(false)
+  overviewDateRef.current = overviewDate
 
   const load = useCallback(async (showLoading: boolean) => {
     if (showLoading) setLoading(true)
@@ -373,7 +376,7 @@ export default function AshareCrowdingChart() {
         sort: overviewSort,
         ts: String(Date.now()),
       })
-      if (overviewDate) qs.set("date", overviewDate)
+      if (overviewDateRef.current) qs.set("date", overviewDateRef.current)
       const res = await fetch(`/ma/api/stock/sector-overview?${qs}`, { cache: "no-store" })
       const json = await res.json() as SectorOverviewPayload & { error?: string }
       if (!res.ok || !json.boards?.length) {
@@ -382,7 +385,10 @@ export default function AshareCrowdingChart() {
       setSectorOverview(json)
       setOverviewDate((prev) => {
         if (!json.trade_date) return prev
-        if (!prev || prev !== json.trade_date) return json.trade_date
+        if (!prev || prev !== json.trade_date) {
+          overviewDateFromApi.current = true
+          return json.trade_date
+        }
         return prev
       })
     } catch (e: unknown) {
@@ -391,14 +397,22 @@ export default function AshareCrowdingChart() {
     } finally {
       if (showLoading) setOverviewLoading(false)
     }
-  }, [overviewType, overviewDays, overviewSort, overviewDate])
+  }, [overviewType, overviewDays, overviewSort])
 
   useChartAutoRefresh(load, [])
   useChartAutoRefresh(loadHotSectors, [], 5 * 60_000)
   useChartAutoRefresh(loadHotHistory, [hotSectorType, hotHistDays, hotHistTopN], 10 * 60_000)
   useChartAutoRefresh(loadSectorCrowding, [sectorBoardKey, sectorDays], 10 * 60_000)
   useChartAutoRefresh(loadFundFlow, [fundFlowType, fundFlowDays, fundFlowPreset], 10 * 60_000)
-  useChartAutoRefresh(loadSectorOverview, [overviewType, overviewDays, overviewSort, overviewDate], 10 * 60_000)
+  useChartAutoRefresh(loadSectorOverview, [overviewType, overviewDays, overviewSort], 10 * 60_000)
+  useEffect(() => {
+    if (!overviewDate) return
+    if (overviewDateFromApi.current) {
+      overviewDateFromApi.current = false
+      return
+    }
+    void loadSectorOverview(true)
+  }, [overviewDate, loadSectorOverview])
 
   const latest = payload?.latest
   const series = payload?.series ?? []

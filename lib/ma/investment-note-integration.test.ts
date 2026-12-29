@@ -10,7 +10,11 @@ import {
   roadshowTimelineBuckets,
   roadshowTimelineSvg,
 } from "./investment-note-integration"
-import { buildIntegratedInvestmentNoteDraft, type InvestmentNote } from "./investment-notes"
+import {
+  buildIntegratedInvestmentNoteDraft,
+  selectNotesForIntegration,
+  type InvestmentNote,
+} from "./investment-notes"
 
 function note(partial: Partial<InvestmentNote> & Pick<InvestmentNote, "id" | "title">): InvestmentNote {
   return {
@@ -108,6 +112,32 @@ describe("integration analysis", () => {
     assert.match(draft.content, /规模约12亿/)
     assert.doesNotMatch(draft.content, /旧整合/)
     assert.equal(draft.roadshowAssociations.length, 2)
+
+    const picked = buildIntegratedInvestmentNoteDraft(
+      [
+        note({ id: "1", title: "星阔 3月", createdDate: "2026/03/04", content: "<div>规模约10亿</div>" }),
+        note({ id: "2", title: "星阔 9月", createdDate: "2026/09/24", content: "规模约12亿" }),
+        note({ id: "4", title: "星阔 6月", createdDate: "2026/06/12", content: "规模约11亿" }),
+      ],
+      "星阔",
+      null,
+      { selected: true, selectedIds: ["1", "4"] },
+    )
+    assert.match(picked.content, /由勾选的2 条路演笔记整合/)
+    assert.match(picked.content, /规模约10亿/)
+    assert.match(picked.content, /规模约11亿/)
+    assert.doesNotMatch(picked.content, /规模约12亿/)
+    assert.deepEqual(
+      selectNotesForIntegration(
+        [
+          note({ id: "1", title: "星阔 3月" }),
+          note({ id: "2", title: "星阔 9月" }),
+          note({ id: "3", title: "星阔 路演整合", tags: ["整合"] }),
+        ],
+        ["2"],
+      ).map((item) => item.id),
+      ["2"],
+    )
     const html = integrationBriefHtml({
       noteCount: 2,
       roadshowCount: 2,

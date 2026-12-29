@@ -89,7 +89,10 @@ async function findPython(): Promise<PythonInvocation> {
   throw new Error("Python with akshare not found")
 }
 
+let boardAmountTableReady = false
+
 async function ensureTable(): Promise<void> {
+  if (boardAmountTableReady) return
   await rawQuery(`
     CREATE TABLE IF NOT EXISTS derived_ashare_board_amount_daily (
       trade_date   DATE         NOT NULL,
@@ -107,6 +110,7 @@ async function ensureTable(): Promise<void> {
     CREATE INDEX IF NOT EXISTS derived_ashare_board_amount_daily_lookup_idx
       ON derived_ashare_board_amount_daily (board_type, board_name, trade_date DESC)
   `)
+  boardAmountTableReady = true
 }
 
 async function countBoardDates(
@@ -189,8 +193,14 @@ async function ensureBoardHistory(
     })
     cache.inflight.set(key, inflight)
   }
-  await inflight
-  return true
+  if (coverage <= 0) {
+    await inflight
+    return true
+  }
+  void inflight.catch((e) => {
+    console.error("[sector-crowding] background backfill failed:", e)
+  })
+  return false
 }
 
 function resolveBoard(

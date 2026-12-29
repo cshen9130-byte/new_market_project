@@ -45,6 +45,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { ToastAction } from "@/components/ui/toast"
+import { Checkbox } from "@/components/ma/ui/checkbox"
 import { Switch } from "@/components/ma/ui/switch"
 import { useToast } from "@/hooks/use-toast"
 import type {
@@ -56,6 +57,7 @@ import {
   MAX_INVESTMENT_NOTE_CONTENT_CHARS,
   associationDisplayLabel,
   buildIntegratedInvestmentNoteDraft,
+  canIntegrateInvestmentNote,
   compactRichNoteHtml,
   createInvestmentNote,
   deleteInvestmentNote,
@@ -245,6 +247,7 @@ function NoteAssociations({
             <span
               key={`${item.category}-${item.name}`}
               className={className}
+              title="未匹配到备案产品，暂时无法打开"
             >
               {label}
             </span>
@@ -394,6 +397,8 @@ export function InvestmentNotesView() {
   const [loading, setLoading] = useState(() => peekInvestmentNotesCache(initialScope) == null)
   const [proofreading, setProofreading] = useState(false)
   const [integrating, setIntegrating] = useState(false)
+  const [integrateSelectedIds, setIntegrateSelectedIds] = useState<Set<string>>(() => new Set())
+  const integrateKeywordRef = useRef(keyword)
   const [uploadingAttachments, setUploadingAttachments] = useState(false)
   const [zippingAttachments, setZippingAttachments] = useState(false)
   const [purgeTarget, setPurgeTarget] = useState<InvestmentNote | null>(null)
@@ -503,6 +508,53 @@ export function InvestmentNotesView() {
     () => selectNotesForIntegration(filteredNotes),
     [filteredNotes],
   )
+
+  const selectedMergeableNotes = useMemo(
+    () => selectNotesForIntegration(mergeableNotes, integrateSelectedIds),
+    [mergeableNotes, integrateSelectedIds],
+  )
+
+  useEffect(() => {
+    const ids = mergeableNotes.map((note) => note.id)
+    const idSet = new Set(ids)
+    const keywordChanged = integrateKeywordRef.current !== keyword
+    integrateKeywordRef.current = keyword
+    setIntegrateSelectedIds((prev) => {
+      if (keywordChanged && keyword.trim()) return new Set(ids)
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (idSet.has(id)) next.add(id)
+      }
+      if (next.size === prev.size) {
+        let same = true
+        for (const id of next) {
+          if (!prev.has(id)) {
+            same = false
+            break
+          }
+        }
+        if (same) return prev
+      }
+      return next
+    })
+  }, [keyword, mergeableNotes])
+
+  function toggleIntegrateNote(noteId: string, checked: boolean) {
+    setIntegrateSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(noteId)
+      else next.delete(noteId)
+      return next
+    })
+  }
+
+  function selectAllMergeableNotes() {
+    setIntegrateSelectedIds(new Set(mergeableNotes.map((note) => note.id)))
+  }
+
+  function clearIntegrateSelection() {
+    setIntegrateSelectedIds(new Set())
+  }
 
   const selectedNote = useMemo(
     () => notes.find((n) => n.id === selectedId) ?? filteredNotes.find((n) => n.id === selectedId) ?? null,
@@ -862,19 +914,11 @@ export function InvestmentNotesView() {
   async function handleIntegrateNotes() {
     if (integrating || saving) return
     const q = keyword.trim()
-    if (!q) {
-      toast({
-        title: "无法整合",
-        description: "请先搜索同一管理人，再整合当前搜索结果",
-        variant: "destructive",
-      })
-      return
-    }
-    const liteSources = mergeableNotes
+    const liteSources = selectedMergeableNotes
     if (liteSources.length < 2) {
       toast({
         title: "无法整合",
-        description: "可整合笔记不足 2 条（空草稿和已整合笔记不会计入）",
+        description: "请勾选至少 2 条笔记（空草稿和已整合笔记不会计入）",
         variant: "destructive",
       })
       return
@@ -908,6 +952,7 @@ export function InvestmentNotesView() {
       }
       const draft = buildIntegratedInvestmentNoteDraft(sources, q, analysis, {
         analysisError,
+        selected: true,
       })
       if (draft.content.length > MAX_INVESTMENT_NOTE_CONTENT_CHARS) {
         toast({
@@ -927,6 +972,7 @@ export function InvestmentNotesView() {
       })
       await setInvestmentNoteTags(note.id, ["整合"])
       await reloadNotes()
+      setIntegrateSelectedIds(new Set())
       setSelectedId(note.id)
       setDraftTitle(note.title)
       setDraftContent(note.content)
@@ -1254,6 +1300,7 @@ export function InvestmentNotesView() {
             onClick={() => {
               setActiveTab(tab.key)
               setEditing(false)
+              setIntegrateSelectedIds(new Set())
               if (tab.key !== "uploads") setSelectedId(null)
             }}
             className={[
@@ -1295,13 +1342,11 @@ export function InvestmentNotesView() {
             <button
               type="button"
               onClick={() => void handleIntegrateNotes()}
-              disabled={integrating || !keyword.trim() || mergeableNotes.length < 2}
+              disabled={integrating || selectedMergeableNotes.length < 2}
               title={
-                !keyword.trim()
-                  ? "先搜索同一管理人，再整合当前搜索结果"
-                  : mergeableNotes.length < 2
-                    ? "至少需要 2 条可整合笔记"
-                    : `将当前搜索结果中的 ${mergeableNotes.length} 条笔记整理成综述、时间线和关注点`
+                selectedMergeableNotes.length < 2
+                  ? "勾选至少 2 条笔记后再整合"
+                  : `将勾选的 ${selectedMergeableNotes.length} 条笔记整理成综述、时间线和关注点`
               }
               className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded border border-red-300 bg-white py-2 text-sm font-medium text-red-600 hover:bg-red-50 transition-colors disabled:cursor-not-allowed disabled:border-zinc-200 disabled:text-zinc-400 disabled:hover:bg-white"
             >
@@ -1312,10 +1357,33 @@ export function InvestmentNotesView() {
               )}
               {integrating
                 ? "整合中..."
-                : keyword.trim() && mergeableNotes.length >= 2
-                  ? `整合当前 ${mergeableNotes.length} 条笔记`
+                : selectedMergeableNotes.length >= 2
+                  ? `整合已选 ${selectedMergeableNotes.length} 条笔记`
                   : "整合笔记"}
             </button>
+            {mergeableNotes.length > 0 ? (
+              <div className="mt-2 flex items-center justify-between gap-2 text-xs text-zinc-500">
+                <span>已选 {selectedMergeableNotes.length} / {mergeableNotes.length}</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={selectAllMergeableNotes}
+                    disabled={selectedMergeableNotes.length === mergeableNotes.length}
+                    className="text-red-600 hover:text-red-700 disabled:cursor-not-allowed disabled:text-zinc-400"
+                  >
+                    全选
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearIntegrateSelection}
+                    disabled={selectedMergeableNotes.length === 0}
+                    className="hover:text-zinc-700 disabled:cursor-not-allowed disabled:text-zinc-400"
+                  >
+                    清空
+                  </button>
+                </div>
+              </div>
+            ) : null}
               </>
             )}
           </div>
@@ -1341,6 +1409,8 @@ export function InvestmentNotesView() {
             ) : (
               filteredNotes.map((note) => {
                 const active = note.id === selectedId
+                const canPick = !isTrash && canIntegrateInvestmentNote(note)
+                const picked = canPick && integrateSelectedIds.has(note.id)
                 return (
                   <ContextMenu key={note.id}>
                     <ContextMenuTrigger asChild>
@@ -1386,6 +1456,23 @@ export function InvestmentNotesView() {
                         </button>
                         )}
                         <div className="flex items-start justify-between gap-2 pr-6">
+                          {!isTrash ? (
+                            <div
+                              className="pt-0.5"
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                            >
+                              <Checkbox
+                                checked={picked}
+                                disabled={!canPick}
+                                aria-label={`选择整合 ${displayNoteTitle(note.title)}`}
+                                onCheckedChange={(value) => {
+                                  if (!canPick) return
+                                  toggleIntegrateNote(note.id, value === true)
+                                }}
+                              />
+                            </div>
+                          ) : null}
                           <div className="min-w-0 flex-1">
                             <div className="text-sm font-medium truncate text-zinc-800">
                               {displayNoteTitle(note.title)}

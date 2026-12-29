@@ -12,7 +12,10 @@ export type SectorOverviewItem = {
   period_rank: number | null
 }
 
+let overviewTablesReady = false
+
 async function ensureTables(): Promise<void> {
+  if (overviewTablesReady) return
   await rawQuery(`
     CREATE TABLE IF NOT EXISTS derived_ashare_hot_sectors_daily (
       trade_date       DATE         NOT NULL,
@@ -42,6 +45,7 @@ async function ensureTables(): Promise<void> {
       PRIMARY KEY (trade_date, board_type, board_name)
     )
   `)
+  overviewTablesReady = true
 }
 
 function compoundReturn(changes: Array<number | null>): number | null {

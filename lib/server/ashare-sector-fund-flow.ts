@@ -51,7 +51,10 @@ async function findPython(): Promise<PythonInvocation> {
   throw new Error("Python with akshare not found")
 }
 
+let fundFlowTableReady = false
+
 async function ensureTable(): Promise<void> {
+  if (fundFlowTableReady) return
   await rawQuery(`
     CREATE TABLE IF NOT EXISTS derived_ashare_sector_fund_flow_daily (
       trade_date   DATE         NOT NULL,
@@ -70,6 +73,7 @@ async function ensureTable(): Promise<void> {
     CREATE INDEX IF NOT EXISTS derived_ashare_sector_fund_flow_daily_lookup_idx
       ON derived_ashare_sector_fund_flow_daily (board_type, board_name, trade_date DESC)
   `)
+  fundFlowTableReady = true
 }
 
 type FlowCache = { inflight: Promise<void> | null; lastAt: number }
@@ -214,12 +218,11 @@ async function ensureData(days: number): Promise<{ refreshed: boolean; note: str
   }
 
   if (cache.inflight) {
-    try {
-      await cache.inflight
-      refreshed = true
-    } catch (e) {
-      note = e instanceof Error ? e.message : "资金流向刷新失败"
-    }
+    // Serve stored rows immediately. The live AkShare refresh can take up to
+    // two minutes and previously stalled the stock-market page.
+    void cache.inflight.catch((e) => {
+      console.error("[sector-fund-flow] background refresh failed:", e)
+    })
   }
 
   if (!note) {
@@ -294,7 +297,7 @@ export async function getAshareSectorFundFlow(options?: {
   const { refreshed, note: baseNote } = await ensureData(days)
   let note = baseNote
 
-  const dateRows = await query<{ trade_date: Date | string }>(
+  let dateRows = await query<{ trade_date: Date | string }>(
     `SELECT DISTINCT trade_date
      FROM derived_ashare_sector_fund_flow_daily
      WHERE board_type = $1
@@ -302,6 +305,24 @@ export async function getAshareSectorFundFlow(options?: {
      LIMIT $2`,
     [boardType, days],
   )
+  if (!dateRows.length) {
+    const cache = getFlowCache()
+    if (cache.inflight) {
+      try {
+        await cache.inflight
+      } catch {
+        // Fall through and return whatever is stored.
+      }
+      dateRows = await query<{ trade_date: Date | string }>(
+        `SELECT DISTINCT trade_date
+         FROM derived_ashare_sector_fund_flow_daily
+         WHERE board_type = $1
+         ORDER BY trade_date DESC
+         LIMIT $2`,
+        [boardType, days],
+      )
+    }
+  }
   const dates = dateRows.map((r) => fmtIso(r.trade_date)).reverse()
   if (!dates.length) {
     return {

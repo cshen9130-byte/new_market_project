@@ -550,6 +550,10 @@ export async function generateInvestmentNoteFromMaterials(input: {
         aiProducts,
         extracted.map((item) => item.name).join("、"),
       )
+      const { attachResolvedExtractedRecordNos } = await import(
+        "@/lib/server/investment-note-association-resolve"
+      )
+      extractedProducts = await attachResolvedExtractedRecordNos(extractedProducts, title)
     } catch (err) {
       console.error("[investment-note-generate] resolve extracted products failed", err)
       extractedProducts = aiProducts.map((item) => ({
@@ -558,6 +562,14 @@ export async function generateInvestmentNoteFromMaterials(input: {
         sourceFile: extracted.map((file) => file.name).join("、"),
         confidence: "extracted" as const,
       }))
+      try {
+        const { attachResolvedExtractedRecordNos } = await import(
+          "@/lib/server/investment-note-association-resolve"
+        )
+        extractedProducts = await attachResolvedExtractedRecordNos(extractedProducts, title)
+      } catch (resolveErr) {
+        console.error("[investment-note-generate] catalog resolve failed", resolveErr)
+      }
     } finally {
       clearInterval(linkTick)
     }

@@ -15,6 +15,7 @@ import {
   searchTrackingFunds,
   type FundPickerSearchRow,
 } from "@/lib/server/fund-picker-search"
+import { attachResolvedExtractedRecordNos } from "@/lib/server/investment-note-association-resolve"
 
 export type InvestmentNoteExtractedProductsResult = {
   products: InvestmentNoteExtractedProduct[]
@@ -187,10 +188,17 @@ async function searchFundNamesOnce(names: string[]): Promise<FundPickerSearchRow
   if (!patterns.length) return []
   return query<FundPickerSearchRow>(
     `SELECT beian_hao, product_name, short_name
-     FROM private_fund_info_bfl
-     WHERE product_name ILIKE ANY($1::text[])
-        OR short_name ILIKE ANY($1::text[])
-     LIMIT 16`,
+     FROM (
+       SELECT beian_hao, product_name, short_name
+       FROM private_fund_info_bfl
+       WHERE product_name ILIKE ANY($1::text[])
+          OR short_name ILIKE ANY($1::text[])
+       UNION
+       SELECT beian_hao, product_name, NULL::text AS short_name
+       FROM private_fund_info
+       WHERE product_name ILIKE ANY($1::text[])
+     ) t
+     LIMIT 24`,
     [patterns],
   ).catch(() => [])
 }
@@ -260,7 +268,7 @@ export async function resolveExtractedProductCandidatesFast(
       confidence: "extracted",
     })
   }
-  return Array.from(out.values())
+  return attachResolvedExtractedRecordNos(Array.from(out.values()), sourceFile)
 }
 
 async function suggestFundsFromTitle(title: string): Promise<InvestmentNoteExtractedProduct[]> {
@@ -344,7 +352,7 @@ export async function collectExtractedProductsForNote(
     consumeJob(job, job.original_filename)
   }
 
-  for (const item of note.extractedProducts ?? []) {
+  for (const item of await attachResolvedExtractedRecordNos(note.extractedProducts ?? [], note.title)) {
     addProduct(products, {
       name: item.name,
       recordNo: item.recordNo,

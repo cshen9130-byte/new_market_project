@@ -33,19 +33,37 @@ interface IndexRow {
   close: string | number | null
 }
 
+let crowdingSchemaReady = false
+
+async function ensureCrowdingSchema(): Promise<void> {
+  if (crowdingSchemaReady) return
+  const cols = await query<{ n: string | number }>(
+    `SELECT COUNT(*) AS n
+     FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'derived_ashare_crowding_daily'
+       AND column_name = 'top5pct_share'`,
+  )
+  if (Number(cols[0]?.n ?? 0) < 1) {
+    await rawQuery(
+      `ALTER TABLE derived_ashare_crowding_daily
+       ADD COLUMN IF NOT EXISTS top5pct_share NUMERIC(8,4)`,
+    )
+  }
+  crowdingSchemaReady = true
+}
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url)
   const days = Math.min(365, Math.max(30, parseInt(searchParams.get("days") || "90", 10)))
 
   try {
-    await rawQuery(
-      `ALTER TABLE derived_ashare_crowding_daily
-       ADD COLUMN IF NOT EXISTS top5pct_share NUMERIC(8,4)`,
-    )
+    await ensureCrowdingSchema()
 
     const seriesRows = await query<CrowdingRow>(
       `SELECT trade_date, total_amount, market_turn, hhi, top3_share, top10_share,
-              top5pct_share, crowding_pct, crowding_smooth, top_board, top_board_share, board_shares
+              top5pct_share, crowding_pct, crowding_smooth, top_board, top_board_share,
+              NULL::jsonb AS board_shares
        FROM derived_ashare_crowding_daily
        ORDER BY trade_date DESC
        LIMIT $1`,
@@ -59,12 +77,6 @@ export async function GET(req: Request) {
     const series = [...seriesRows]
       .reverse()
       .map((r) => {
-        let boards: Record<string, number> = {}
-        if (r.board_shares) {
-          boards = typeof r.board_shares === "string"
-            ? JSON.parse(r.board_shares)
-            : r.board_shares
-        }
         const smooth = n(r.crowding_smooth)
         const raw = n(r.crowding_pct)
         return {
@@ -80,12 +92,25 @@ export async function GET(req: Request) {
           crowding_smooth: smooth,
           top_board: r.top_board,
           top_board_share: n(r.top_board_share),
-          board_shares: boards,
         }
       })
 
     const latest = series[series.length - 1]
     const snapshotDate = latest.date
+    const latestBoardRows = await query<{ board_shares: Record<string, number> | string | null }>(
+      `SELECT board_shares
+       FROM derived_ashare_crowding_daily
+       WHERE trade_date = $1::date
+       LIMIT 1`,
+      [snapshotDate],
+    )
+    const latestRow = latestBoardRows[0]
+    let latestBoardShares: Record<string, number> = {}
+    if (latestRow?.board_shares) {
+      latestBoardShares = typeof latestRow.board_shares === "string"
+        ? JSON.parse(latestRow.board_shares)
+        : latestRow.board_shares
+    }
 
     const topStocksSqlWithNames = `WITH tot AS (
          SELECT COALESCE(SUM(amount), 0) AS t
@@ -127,7 +152,7 @@ export async function GET(req: Request) {
       topStocks = await query<TopStockRow>(topStocksSqlCodesOnly, [snapshotDate])
     }
 
-    const boards = Object.entries(latest.board_shares || {})
+    const boards = Object.entries(latestBoardShares)
       .map(([name, share]) => ({ name, share }))
       .sort((a, b) => b.share - a.share)
 

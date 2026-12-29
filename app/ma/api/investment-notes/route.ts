@@ -8,6 +8,10 @@ import {
   listServerInvestmentNotes,
   updateServerInvestmentNoteWithKbSync,
 } from "@/lib/server/investment-notes"
+import {
+  attachResolvedAssociationRecordNos,
+  enrichInvestmentNoteRecordNos,
+} from "@/lib/server/investment-note-association-resolve"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -31,7 +35,7 @@ export async function GET(req: Request) {
       if (!note) {
         return NextResponse.json({ ok: false, error: "笔记不存在" }, { status: 404 })
       }
-      return NextResponse.json({ ok: true, note })
+      return NextResponse.json({ ok: true, note: await enrichInvestmentNoteRecordNos(note) })
     }
 
     const scope = searchParams.get("scope") === "mine" ? "mine" : "team"
@@ -51,6 +55,10 @@ export async function GET(req: Request) {
     const notes = listServerInvestmentNotes(scope, user.id, {
       hydrateId: hydrateId || undefined,
     })
+    if (hydrateId) {
+      const index = notes.findIndex((note) => note.id === hydrateId)
+      if (index >= 0) notes[index] = await enrichInvestmentNoteRecordNos(notes[index])
+    }
     return NextResponse.json({ ok: true, notes })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
@@ -74,11 +82,13 @@ export async function POST(req: Request) {
         title: body?.title ? String(body.title) : undefined,
         content: body?.content !== undefined ? String(body.content) : undefined,
         teamShared: Boolean(body?.teamShared),
-        associations: body?.associations,
+        associations: Array.isArray(body?.associations)
+          ? await attachResolvedAssociationRecordNos(body.associations, String(body?.title || ""))
+          : body?.associations,
         roadshowAssociations: body?.roadshowAssociations,
       },
     )
-    return NextResponse.json({ ok: true, note })
+    return NextResponse.json({ ok: true, note: await enrichInvestmentNoteRecordNos(note) })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
     return NextResponse.json({ ok: false, error: message }, { status: 500 })
@@ -109,7 +119,12 @@ export async function PUT(req: Request) {
         contentVariant: body?.contentVariant,
         teamShared: typeof body?.teamShared === "boolean" ? body.teamShared : undefined,
         tags: body?.tags,
-        associations: body?.associations,
+        associations: Array.isArray(body?.associations)
+          ? await attachResolvedAssociationRecordNos(
+              body.associations,
+              String(body?.title || getServerInvestmentNote(id, user.id)?.title || ""),
+            )
+          : body?.associations,
         roadshowAssociations: body?.roadshowAssociations,
         attachments: body?.attachments,
       },
@@ -119,7 +134,7 @@ export async function PUT(req: Request) {
       return NextResponse.json({ ok: false, error: "笔记不存在" }, { status: 404 })
     }
 
-    return NextResponse.json({ ok: true, note })
+    return NextResponse.json({ ok: true, note: await enrichInvestmentNoteRecordNos(note) })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)
     const status = message.includes("权限") ? 403 : 500

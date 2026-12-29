@@ -30,13 +30,19 @@ export async function GET(req: Request) {
       if (!note) {
         return NextResponse.json({ ok: false, error: "回收站中没有该笔记" }, { status: 404 })
       }
-      return NextResponse.json({ ok: true, note })
+      const { enrichInvestmentNoteRecordNos } = await import("@/lib/server/investment-note-association-resolve")
+      return NextResponse.json({ ok: true, note: await enrichInvestmentNoteRecordNos(note) })
     }
 
     const hydrateId = String(searchParams.get("hydrateId") || "").trim()
+    const { enrichInvestmentNoteRecordNos } = await import("@/lib/server/investment-note-association-resolve")
     const notes = listServerTrashedInvestmentNotes(user.id, {
       hydrateId: hydrateId || undefined,
     })
+    if (hydrateId) {
+      const index = notes.findIndex((note) => note.id === hydrateId)
+      if (index >= 0) notes[index] = await enrichInvestmentNoteRecordNos(notes[index])
+    }
     return NextResponse.json({ ok: true, notes })
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e)

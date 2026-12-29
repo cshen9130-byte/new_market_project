@@ -77,7 +77,10 @@ async function findPython(): Promise<PythonInvocation> {
   throw new Error("Python with akshare not found. Run: pip install -r scripts/ma/requirements.txt")
 }
 
+let hotSectorsTableReady = false
+
 async function ensureTable(): Promise<void> {
+  if (hotSectorsTableReady) return
   await rawQuery(`
     CREATE TABLE IF NOT EXISTS derived_ashare_hot_sectors_daily (
       trade_date       DATE         NOT NULL,
@@ -97,6 +100,7 @@ async function ensureTable(): Promise<void> {
     CREATE INDEX IF NOT EXISTS derived_ashare_hot_sectors_daily_lookup_idx
       ON derived_ashare_hot_sectors_daily (trade_date DESC, board_type, rank_no)
   `)
+  hotSectorsTableReady = true
 }
 
 type DbRow = {
@@ -324,13 +328,19 @@ export async function getAshareHotSectors(options?: {
           cache.inflight = null
         })
     }
-    try {
-      await cache.inflight
-      refreshed = true
-      latest = await readLatest(top)
-    } catch (e) {
-      if (!latest?.industry.length && !latest?.concept.length) throw e
-      // Serve stale snapshot if refresh fails.
+    const hasSnapshot = Boolean(latest?.industry.length || latest?.concept.length)
+    // Page loads should return the stored snapshot immediately. Waiting on
+    // AkShare here blocked the stock-market page for tens of seconds.
+    const waitForRefresh = Boolean(options?.forceRefresh) || !hasSnapshot
+    if (waitForRefresh) {
+      try {
+        await cache.inflight
+        refreshed = true
+        latest = await readLatest(top)
+      } catch (e) {
+        if (!hasSnapshot) throw e
+        // Serve stale snapshot if refresh fails.
+      }
     }
   }
 
@@ -498,20 +508,23 @@ export async function getAshareHotSectorHistory(options?: {
         })
     }
     if (cache.inflight) {
-      try {
-        const result = await cache.inflight
-        backfilled = result.ok
-        if (!result.ok) coverageNote = `历史回填失败：${result.message}`
-      } catch (e) {
-        coverageNote = e instanceof Error ? e.message : "历史回填失败"
-      }
+      // Keep the request on stored history. Industry backfill can run for
+      // several minutes and should not sit on the page-load path.
+      void cache.inflight.then((result) => {
+        if (!result.ok) {
+          console.warn("[ashare-hot-sectors-hist] backfill failed:", result.message)
+        }
+      }).catch((e) => {
+        console.error("[ashare-hot-sectors-hist] backfill failed:", e)
+      })
+      coverageNote = coverageNote || "历史数据正在后台回填，当前先展示已入库交易日"
     }
   } else if (boardType === "concept" && coverage < minDates) {
     coverageNote =
       "概念板块历史依赖每日快照积累；完整回填可运行 ETL：ashare_hot_sectors_hist（需 HOT_SECTORS_HIST_INCLUDE_CONCEPT=1）"
   }
 
-  const dateRows = await query<{ trade_date: Date | string }>(
+  let dateRows = await query<{ trade_date: Date | string }>(
     `SELECT DISTINCT trade_date
      FROM derived_ashare_hot_sectors_daily
      WHERE board_type = $1
@@ -519,6 +532,21 @@ export async function getAshareHotSectorHistory(options?: {
      LIMIT $2`,
     [boardType, days],
   )
+  if (!dateRows.length && getHistCache().inflight) {
+    try {
+      await getHistCache().inflight
+    } catch {
+      // Fall through and return whatever is stored.
+    }
+    dateRows = await query<{ trade_date: Date | string }>(
+      `SELECT DISTINCT trade_date
+       FROM derived_ashare_hot_sectors_daily
+       WHERE board_type = $1
+       ORDER BY trade_date DESC
+       LIMIT $2`,
+      [boardType, days],
+    )
+  }
   const dates = dateRows.map((r) => fmtIso(r.trade_date)).reverse()
   if (!dates.length) {
     return {

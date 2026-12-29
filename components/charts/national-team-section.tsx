@@ -77,6 +77,17 @@ function fmtYi(v: number | null | undefined, digits = 1, signed = true): string 
   return abs
 }
 
+/** Bar points are `{ value, itemStyle }`; line points are plain numbers. */
+function tooltipNumber(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null
+  if (raw && typeof raw === "object" && "value" in raw) {
+    return tooltipNumber((raw as { value: unknown }).value)
+  }
+  if (raw == null || raw === "") return null
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : null
+}
+
 function toneClass(v: number | null | undefined): string {
   if (v == null || v === 0) return "text-foreground"
   return v > 0 ? "text-red-500" : "text-emerald-600"
@@ -361,18 +372,16 @@ export default function NationalTeamSection() {
         backgroundColor: "rgba(15,23,42,0.92)",
         borderColor: "transparent",
         textStyle: { color: "#f8fafc", fontSize: 12 },
-        formatter: (params: Array<{ seriesName: string; data: number | null; axisValue: string; marker: string }>) => {
+        formatter: (params: Array<{ seriesName: string; data: unknown; value?: unknown; axisValue: string; marker: string }>) => {
           if (!params?.length) return ""
           const date = params[0].axisValue
           const lines = [`<b>${date}</b>`]
           for (const p of params) {
-            const raw = p.data
-            if (raw == null) continue
-            const val = p.seriesName.includes("归一")
-              ? Number(raw).toFixed(2)
-              : p.seriesName.includes("%")
-                ? `${Number(raw).toFixed(2)}%`
-                : Number(raw).toFixed(2)
+            const num = tooltipNumber(p.value ?? p.data)
+            if (num == null) continue
+            const val = p.seriesName.includes("%")
+              ? `${num.toFixed(2)}%`
+              : num.toFixed(2)
             lines.push(`${p.marker}${p.seriesName} <b>${val}</b>`)
           }
           return lines.join("<br/>")

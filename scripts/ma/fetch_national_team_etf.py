@@ -182,16 +182,32 @@ def fetch_official_names() -> dict[str, str]:
     return {}
 
 
+def prefer_etf_name(current: str | None, incoming: str | None) -> str | None:
+    """Keep the fuller fund name. Exchange files often shorten 沪深300ETF to 300ETF."""
+    cur = (current or "").strip()
+    new = (incoming or "").strip()
+    if not cur:
+        return new or None
+    if not new:
+        return cur
+    if len(new) != len(cur):
+        return new if len(new) > len(cur) else cur
+    if is_national_team_etf(new) != is_national_team_etf(cur):
+        return new if is_national_team_etf(new) else cur
+    return cur
+
+
 def apply_official_names(conn, names: dict[str, str]) -> int:
     if not names:
         return 0
-    rows = [(name, is_national_team_etf(name), code) for code, name in names.items()]
+    rows = [(name, code, name) for code, name in names.items() if name]
     with conn.cursor() as cur:
         cur.executemany(
             """
             UPDATE raw_national_team_etf_daily
-            SET name = %s, in_pool = %s
+            SET name = %s
             WHERE ts_code = %s
+              AND (name IS NULL OR name = '' OR length(name) < length(%s))
             """,
             rows,
         )
@@ -286,34 +302,90 @@ def fetch_sse(day: date) -> pd.DataFrame:
     return out.dropna(subset=["shares"])
 
 
-def fetch_szse_range(start: date, end: date) -> pd.DataFrame:
-    import akshare as ak
+def fetch_szse_report(start: date, end: date) -> pd.DataFrame:
+    """SZSE daily ETF shares. Used when the installed AkShare has no daily function."""
+    import io
+    import random
+    import requests
 
+    url = "https://www.szse.cn/api/report/ShowReport"
+    headers = {
+        "Referer": "https://www.szse.cn/market/fund/volume/etf/index.html",
+        "User-Agent": "Mozilla/5.0",
+    }
+    params = {
+        "SHOWTYPE": "xlsx",
+        "CATALOGID": "scsj_fund_jjgm",
+        "TABKEY": "tab1",
+        "txtStart": iso(start),
+        "txtEnd": iso(end),
+        "jjlb": "ETF",
+        "random": str(random.random()),
+    }
     last_err = None
-    df = None
+    content = None
     for attempt in range(4):
         try:
-            df = ak.fund_scale_daily_szse(
-                start_date=ymd(start), end_date=ymd(end), symbol="ETF"
-            )
+            response = requests.get(url, params=params, headers=headers, timeout=30)
+            response.raise_for_status()
+            content = response.content
             last_err = None
             break
         except Exception as exc:
             last_err = exc
             time.sleep(1.2 * (attempt + 1))
-    if last_err is not None and df is None:
-        raise last_err
+    if last_err is not None or content is None:
+        raise last_err or RuntimeError("SZSE share file empty")
+    df = pd.read_excel(io.BytesIO(content), engine="openpyxl")
     if df is None or df.empty:
         return pd.DataFrame()
-    date_col = "日期" if "日期" in df.columns else df.columns[0]
-    out = pd.DataFrame({
-        "date": pd.to_datetime(df[date_col], errors="coerce").dt.date,
-        "code": df["基金代码"].astype(str).str.zfill(6),
+    df = df.rename(columns={"基金规模(份)": "基金份额"})
+    if "基金代码" not in df.columns or "基金份额" not in df.columns:
+        return pd.DataFrame()
+    codes = pd.to_numeric(df["基金代码"], errors="coerce")
+    df = df[codes.notna()].copy()
+    df["基金代码"] = codes[codes.notna()].astype(int).astype(str).str.zfill(6)
+    date_col = "日期" if "日期" in df.columns else None
+    return pd.DataFrame({
+        "date": pd.to_datetime(df[date_col], errors="coerce").dt.date if date_col else pd.NaT,
+        "code": df["基金代码"],
         "name": df["基金简称"].astype(str) if "基金简称" in df.columns else "",
-        "shares": pd.to_numeric(df["基金份额"], errors="coerce"),
+        "shares": pd.to_numeric(
+            df["基金份额"].astype(str).str.replace(",", "", regex=False),
+            errors="coerce",
+        ),
         "ex": "SZ",
-    })
-    return out.dropna(subset=["date", "shares"])
+    }).dropna(subset=["date", "shares"])
+
+
+def fetch_szse_range(start: date, end: date) -> pd.DataFrame:
+    import akshare as ak
+
+    if hasattr(ak, "fund_scale_daily_szse"):
+        last_err = None
+        df = None
+        for attempt in range(4):
+            try:
+                df = ak.fund_scale_daily_szse(
+                    start_date=ymd(start), end_date=ymd(end), symbol="ETF"
+                )
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                time.sleep(1.2 * (attempt + 1))
+        if last_err is not None and df is None:
+            log(f"  AkShare SZSE daily failed, using exchange report: {last_err}")
+        elif df is not None and not df.empty:
+            date_col = "日期" if "日期" in df.columns else df.columns[0]
+            return pd.DataFrame({
+                "date": pd.to_datetime(df[date_col], errors="coerce").dt.date,
+                "code": df["基金代码"].astype(str).str.zfill(6),
+                "name": df["基金简称"].astype(str) if "基金简称" in df.columns else "",
+                "shares": pd.to_numeric(df["基金份额"], errors="coerce"),
+                "ex": "SZ",
+            }).dropna(subset=["date", "shares"])
+    return fetch_szse_report(start, end)
 
 
 def eastmoney_secid(code: str) -> str:
@@ -385,7 +457,12 @@ def upsert_raw(conn, rows: list[tuple]) -> int:
       (trade_date, ts_code, name, shares, close, nav, scale, in_pool, source, fetched_at)
     VALUES %s
     ON CONFLICT (trade_date, ts_code) DO UPDATE SET
-      name = COALESCE(EXCLUDED.name, raw_national_team_etf_daily.name),
+      name = CASE
+        WHEN NULLIF(EXCLUDED.name, '') IS NULL THEN raw_national_team_etf_daily.name
+        WHEN raw_national_team_etf_daily.name IS NULL OR raw_national_team_etf_daily.name = '' THEN EXCLUDED.name
+        WHEN length(EXCLUDED.name) > length(raw_national_team_etf_daily.name) THEN EXCLUDED.name
+        ELSE raw_national_team_etf_daily.name
+      END,
       shares = COALESCE(EXCLUDED.shares, raw_national_team_etf_daily.shares),
       close = COALESCE(EXCLUDED.close, raw_national_team_etf_daily.close),
       nav = COALESCE(EXCLUDED.nav, raw_national_team_etf_daily.nav),
@@ -456,7 +533,12 @@ def fill_prices(conn, start: date, end: date) -> int:
           (trade_date, ts_code, name, shares, close, nav, scale, in_pool, source)
         VALUES %s
         ON CONFLICT (trade_date, ts_code) DO UPDATE SET
-          name = COALESCE(NULLIF(EXCLUDED.name, ''), raw_national_team_etf_daily.name),
+          name = CASE
+            WHEN NULLIF(EXCLUDED.name, '') IS NULL THEN raw_national_team_etf_daily.name
+            WHEN raw_national_team_etf_daily.name IS NULL OR raw_national_team_etf_daily.name = '' THEN EXCLUDED.name
+            WHEN length(EXCLUDED.name) > length(raw_national_team_etf_daily.name) THEN EXCLUDED.name
+            ELSE raw_national_team_etf_daily.name
+          END,
           close = COALESCE(EXCLUDED.close, raw_national_team_etf_daily.close),
           nav = COALESCE(raw_national_team_etf_daily.nav, EXCLUDED.nav),
           fetched_at = NOW()
@@ -489,34 +571,49 @@ def attach_db_nav(conn, start: date, end: date) -> None:
     conn.commit()
 
 
-def recompute_flags_and_scale(conn, start: date, end: date) -> None:
+def canonical_names(conn) -> dict[str, str]:
+    """One stable name per code, taken from the fullest name seen on any day."""
     with conn.cursor() as cur:
         cur.execute(
             """
             SELECT ts_code, name
             FROM raw_national_team_etf_daily
-            WHERE trade_date BETWEEN %s AND %s
-              AND name IS NOT NULL
-            """,
-            (start, end),
-        )
-        names = {}
-        for ts_code, name in cur.fetchall():
-            names.setdefault(ts_code, name)
-    flags = {code: is_national_team_etf(name) for code, name in names.items()}
-    rows = [(flags[c], c) for c in flags]
-    with conn.cursor() as cur:
-        cur.executemany(
+            WHERE name IS NOT NULL AND name <> ''
             """
-            UPDATE raw_national_team_etf_daily
-            SET in_pool = %s,
-                scale = shares * COALESCE(nav, close)
-            WHERE ts_code = %s
-              AND trade_date BETWEEN %s AND %s
-            """,
-            [(flag, code, start, end) for flag, code in rows],
         )
-        # leftover codes with no name: leave in_pool false, still compute scale
+        names: dict[str, str] = {}
+        for ts_code, name in cur.fetchall():
+            chosen = prefer_etf_name(names.get(ts_code), name)
+            if chosen:
+                names[ts_code] = chosen
+    return names
+
+
+def recompute_flags_and_scale(conn, start: date, end: date) -> None:
+    # Classify from the full history. A recent window can contain only the
+    # exchange short name, and one arbitrary name must not rewrite the flag.
+    names = canonical_names(conn)
+    flags = {code: is_national_team_etf(name) for code, name in names.items()}
+    with conn.cursor() as cur:
+        if names:
+            cur.executemany(
+                """
+                UPDATE raw_national_team_etf_daily
+                SET name = %s
+                WHERE ts_code = %s
+                  AND (name IS NULL OR name = '' OR length(name) < length(%s))
+                """,
+                [(name, code, name) for code, name in names.items()],
+            )
+        if flags:
+            cur.executemany(
+                """
+                UPDATE raw_national_team_etf_daily
+                SET in_pool = %s
+                WHERE ts_code = %s
+                """,
+                [(flag, code) for code, flag in flags.items()],
+            )
         cur.execute(
             """
             UPDATE raw_national_team_etf_daily
@@ -568,24 +665,33 @@ def rebuild_derived(conn, start: date, end: date) -> int:
     for d, code, shares, px, scale in rows:
         by_code.setdefault(code, []).append((d, shares, px, scale))
 
+    sessions = trading_dates_from_db(conn, start - timedelta(days=20), end)
+    if not sessions:
+        sessions = sorted({d for d, *_rest in rows})
+    prev_session = {sessions[i]: sessions[i - 1] for i in range(1, len(sessions))}
+
     daily: dict[date, dict[str, float]] = {}
     for code, series in by_code.items():
         prev_shares = None
-        prev_scale = None
+        prev_day = None
         for d, shares, px, scale in series:
             rec = daily.setdefault(d, {"net_flow": 0.0, "scale": 0.0, "purchase": 0.0, "redeem": 0.0, "n": 0})
             if scale is not None:
                 rec["scale"] += float(scale)
                 rec["n"] += 1
-            if prev_shares is not None and shares is not None and px is not None:
+            # Only the previous session counts. A pool or share gap must not
+            # dump several days of creations onto the day the ETF returns.
+            consecutive = prev_day is not None and prev_session.get(d) == prev_day
+            if consecutive and prev_shares is not None and shares is not None and px is not None:
                 flow = (float(shares) - float(prev_shares)) * float(px)
                 rec["net_flow"] += flow
                 if flow >= 0:
                     rec["purchase"] += flow
                 else:
                     rec["redeem"] += -flow
-            prev_shares = shares if shares is not None else prev_shares
-            prev_scale = scale if scale is not None else prev_scale
+            if shares is not None:
+                prev_shares = shares
+                prev_day = d
 
     idx = load_index_map(conn, start - timedelta(days=20), end)
     dates = sorted(
@@ -710,6 +816,11 @@ def main() -> int:
     parser.add_argument("--start", type=str, default=None)
     parser.add_argument("--end", type=str, default=None)
     parser.add_argument("--recent", type=int, default=0, help="Only the last N calendar days")
+    parser.add_argument(
+        "--recompute-only",
+        action="store_true",
+        help="Rebuild pool flags, scale, and derived flows from rows already in the database",
+    )
     args = parser.parse_args()
 
     load_env()
@@ -766,14 +877,15 @@ def main() -> int:
                     have.add(d)
             dates.sort()
         log(f"Calendar {iso(dates[0])} → {iso(dates[-1])} ({len(dates)} sessions)")
-        backfill_shares(conn, dates)
-        try:
-            official = fetch_official_names()
-            apply_official_names(conn, official)
-        except Exception as exc:
-            log(f"Official names failed (will classify from short names): {exc}")
-        fill_prices(conn, start, end)
-        attach_db_nav(conn, start, end)
+        if not args.recompute_only:
+            backfill_shares(conn, dates)
+            try:
+                official = fetch_official_names()
+                apply_official_names(conn, official)
+            except Exception as exc:
+                log(f"Official names failed (will classify from stored full names): {exc}")
+            fill_prices(conn, start, end)
+            attach_db_nav(conn, start, end)
         recompute_flags_and_scale(conn, start, end)
         n = rebuild_derived(conn, start, end)
         with conn.cursor() as cur:

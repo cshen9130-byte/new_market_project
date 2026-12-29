@@ -432,10 +432,20 @@ export function noteMatchesKeyword(note: InvestmentNote, keyword: string): boole
   return investmentNoteSearchText(note).includes(q)
 }
 
+export function canIntegrateInvestmentNote(
+  note: Pick<InvestmentNote, "title" | "content" | "tags"> & Pick<InvestmentNote, "contentPending" | "hasBody">,
+): boolean {
+  return !isEmptyDraftInvestmentNote(note) && !isIntegratedInvestmentNote(note)
+}
+
 /** Source notes to merge: skip empty drafts and previous integration notes, oldest first. */
-export function selectNotesForIntegration(notes: InvestmentNote[]): InvestmentNote[] {
+export function selectNotesForIntegration(
+  notes: InvestmentNote[],
+  selectedIds?: Iterable<string>,
+): InvestmentNote[] {
+  const idSet = selectedIds ? new Set(selectedIds) : null
   return notes
-    .filter((note) => !isEmptyDraftInvestmentNote(note) && !isIntegratedInvestmentNote(note))
+    .filter((note) => canIntegrateInvestmentNote(note) && (!idSet || idSet.has(note.id)))
     .slice()
     .sort((a, b) => {
       const byDate = (a.createdDate || a.modifiedDate || "").localeCompare(b.createdDate || b.modifiedDate || "")
@@ -483,9 +493,9 @@ export function buildIntegratedInvestmentNoteDraft(
   notes: InvestmentNote[],
   keyword: string,
   analysis?: InvestmentNoteIntegrationAnalysis | null,
-  options?: { analysisError?: string; selected?: boolean },
+  options?: { analysisError?: string; selected?: boolean; selectedIds?: Iterable<string> },
 ): IntegratedInvestmentNoteDraft {
-  const sources = selectNotesForIntegration(notes)
+  const sources = selectNotesForIntegration(notes, options?.selectedIds)
   const q = keyword.trim()
   const titleBase = q || mostCommonRoadshowName(sources) || (sources[0]?.title ?? "").trim() || "路演"
   const title = `${titleBase} ${INVESTMENT_NOTE_INTEGRATION_TITLE_MARK}`.slice(0, MAX_INVESTMENT_NOTE_TITLE_CHARS)
