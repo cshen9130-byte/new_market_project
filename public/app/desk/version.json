@@ -1,8 +1,8 @@
 {
-  "versionCode": 12,
-  "versionName": "1.0.11",
-  "notes": "收盘后只取一次收盘账本，之后几乎不再拉交易服务器。",
+  "versionCode": 13,
+  "versionName": "1.0.12",
+  "notes": "跟单倍数可选 1/3、1/2，分数倍按少开多平。补录只在点击时记一次。",
   "url": "https://8.154.33.143/app/desk/mom-live-setup.exe",
-  "size": 37140408,
-  "sha256": "03be38c9291d694b0d1f60f60d359093b837c4785fa352f03c8fdb8aa0de131d"
+  "size": 37139087,
+  "sha256": "7bbde125c22f0cdb21eb31db1a9a3bbfc72bb7c3ab2d578c2d5ee8fc479147a6"
 }
