@@ -110,6 +110,82 @@ function NativeSelect({
   )
 }
 
+function PersonnelComboField({
+  value,
+  onChange,
+  options,
+  placeholder = "请输入或选择尽调人员",
+}: {
+  value: string
+  onChange: (v: string) => void
+  options: string[]
+  placeholder?: string
+}) {
+  const [query, setQuery] = useState(value)
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setQuery(value)
+  }, [value])
+
+  const filteredOptions = options.filter((opt) => {
+    const q = query.trim().toLowerCase()
+    if (!q) return true
+    return opt.toLowerCase().includes(q)
+  })
+
+  useEffect(() => {
+    function onDocClick(e: MouseEvent) {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener("mousedown", onDocClick)
+    return () => document.removeEventListener("mousedown", onDocClick)
+  }, [])
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <input
+        value={query}
+        onChange={(e) => {
+          setQuery(e.target.value)
+          onChange(e.target.value)
+          setOpen(true)
+        }}
+        onFocus={() => setOpen(true)}
+        placeholder={placeholder}
+        className="h-9 w-full rounded border border-zinc-200 bg-white px-3 pr-8 text-sm text-zinc-700 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-ring"
+      />
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-zinc-400 hover:bg-zinc-50 hover:text-zinc-600"
+        aria-label="选择尽调人员"
+      >
+        <ChevronDown className="h-3.5 w-3.5" />
+      </button>
+      {open && filteredOptions.length > 0 && (
+        <div className="absolute z-20 mt-1 max-h-48 w-full overflow-auto rounded-md border border-zinc-200 bg-white shadow-lg">
+          {filteredOptions.map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              className="block w-full px-3 py-2 text-left text-sm text-zinc-700 hover:bg-zinc-50"
+              onClick={() => {
+                setQuery(opt)
+                onChange(opt)
+                setOpen(false)
+              }}
+            >
+              {opt}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function InstitutionSearchField({
   value,
   onChange,
@@ -285,8 +361,8 @@ export function AddDueDiligenceScheduleDialog({
       setError("请选择尽调机构")
       return
     }
-    if (!form.personnel) {
-      setError("请选择尽调人员")
+    if (!form.personnel.trim()) {
+      setError("请输入尽调人员")
       return
     }
     onSubmit?.(form)
@@ -385,10 +461,10 @@ export function AddDueDiligenceScheduleDialog({
             </FormRow>
 
             <FormRow label="尽调人员" required>
-              <NativeSelect
+              <PersonnelComboField
                 value={form.personnel}
                 onChange={(v) => patch("personnel", v)}
-                placeholder="请选择尽调人"
+                placeholder="请输入或选择尽调人员"
                 options={PERSONNEL_OPTIONS}
               />
             </FormRow>

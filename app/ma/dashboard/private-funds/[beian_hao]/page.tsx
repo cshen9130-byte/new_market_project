@@ -1817,7 +1817,7 @@ export default function PrivateFundDetailPage() {
             )}
             <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-xs">
           {/* ── 策略标签（一级 / 二级 / 三级） ── */}
-          {(info.strategy_l1 || info.strategy_l2 || info.strategy_l3) && (
+          {(info.strategy_l1 || info.strategy_l2 || (info.strategy_l3 && info.strategy_l3 !== "-")) ? (
             <>
               {(info.strategy_l1 || info.strategy_l2) && (
                 <span
@@ -1835,12 +1835,21 @@ export default function PrivateFundDetailPage() {
                   {info.strategy_l3}
                 </span>
               )}
-              <button className="text-zinc-400 hover:text-zinc-700 transition-colors" title="编辑策略标签" onClick={openStrategyModal}>
-                <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-              </button>
-              <span className="text-zinc-300 select-none mx-0.5">|</span>
             </>
+          ) : (
+            <button
+              type="button"
+              onClick={openStrategyModal}
+              className="px-1.5 py-0.5 rounded whitespace-nowrap text-xs text-zinc-400 hover:text-zinc-700 border border-dashed border-zinc-300 hover:border-zinc-400 transition-colors"
+              title="编辑策略标签"
+            >
+              添加策略标签
+            </button>
           )}
+          <button className="text-zinc-400 hover:text-zinc-700 transition-colors" title="编辑策略标签" onClick={openStrategyModal}>
+            <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+          </button>
+          <span className="text-zinc-300 select-none mx-0.5">|</span>
 
           {/* ── 团队标签 ── */}
           {fundTags.filter((tag) => !isHiddenProductPageBflLabel(tag)).map((tag) => (
