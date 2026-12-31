@@ -11,7 +11,7 @@ and East Money / Sina closes, then upsert:
 Usage
 -----
   python scripts/ma/fetch_national_team_etf.py
-  python scripts/ma/fetch_national_team_etf.py --start 2023-01-01
+  python scripts/ma/fetch_national_team_etf.py --start 2018-01-02
   python scripts/ma/fetch_national_team_etf.py --recent 15
 
 The stock-market nightly job runs this every day (see nightly_etl step
@@ -263,7 +263,7 @@ def trading_dates_from_db(conn, start: date, end: date) -> list[date]:
             """
             SELECT DISTINCT trade_date
             FROM raw_ashare_index_daily
-            WHERE ts_code IN ('000001.SH', '000300.SH', '000852.SH')
+            WHERE ts_code = '000300.SH'
               AND trade_date BETWEEN %s AND %s
             ORDER BY trade_date
             """,
@@ -830,7 +830,7 @@ def main() -> int:
     elif args.start:
         start = parse_date(args.start)
     else:
-        start = date(2023, 1, 1)
+        start = date(2018, 1, 2)
 
     conn = connect()
     # Progress and library prints stay off stdout so the nightly job can read
@@ -884,6 +884,9 @@ def main() -> int:
                 apply_official_names(conn, official)
             except Exception as exc:
                 log(f"Official names failed (will classify from stored full names): {exc}")
+            # Classify before prices so a historical backfill still fetches
+            # klines for pool names that only exist on older share files.
+            recompute_flags_and_scale(conn, start, end)
             fill_prices(conn, start, end)
             attach_db_nav(conn, start, end)
         recompute_flags_and_scale(conn, start, end)

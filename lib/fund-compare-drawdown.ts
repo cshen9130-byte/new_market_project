@@ -17,10 +17,20 @@ export function computeExcessReturnSeries(
   fund: ReturnPoint[],
   bench: ReturnPoint[],
 ): ReturnPoint[] {
-  const benchMap = new Map(bench.map((p) => [p.d, p.v]))
-  return fund
-    .filter((p) => benchMap.has(p.d))
-    .map((p) => ({ d: p.d, v: p.v - (benchMap.get(p.d) ?? 0) }))
+  const sortedFund = [...fund].sort((a, b) => a.d.localeCompare(b.d))
+  const sortedBench = [...bench].sort((a, b) => a.d.localeCompare(b.d))
+  const out: ReturnPoint[] = []
+  let benchIdx = 0
+  let lastBench: number | null = null
+  for (const point of sortedFund) {
+    while (benchIdx < sortedBench.length && sortedBench[benchIdx].d <= point.d) {
+      lastBench = sortedBench[benchIdx].v
+      benchIdx += 1
+    }
+    if (lastBench == null) continue
+    out.push({ d: point.d, v: point.v - lastBench })
+  }
+  return out
 }
 
 export function mergeDates(seriesList: ReturnPoint[][]): string[] {

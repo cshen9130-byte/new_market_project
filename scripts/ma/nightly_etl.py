@@ -5904,9 +5904,30 @@ def step_national_team_etf(conn, *, force: bool = False) -> int:
     return int(payload.get("rows") or 0)
 
 
+def step_national_team_holders(conn, *, force: bool = False) -> int:
+    """Refresh named 汇金 / 证金 holder disclosures for the 国家队 confirmation charts."""
+    extra = [] if force else ["--incremental"]
+    payload = run_script(
+        "fetch_national_team_holders.py",
+        extra_args=extra,
+        timeout=2400,
+        log_stderr=True,
+    )
+    if not payload or payload.get("ok") is False or payload.get("error"):
+        detail = (payload or {}).get("error") or "no summary"
+        raise RuntimeError(f"national_team_holders fetch failed: {detail}")
+    log.info(
+        "national_team_holders etf %s stock %s",
+        payload.get("etf_rows"),
+        payload.get("stock_rows"),
+    )
+    return int(payload.get("etf_upserted") or 0) + int(payload.get("stock_upserted") or 0)
+
+
 # Steps that refresh /ma/dashboard/stock-market charts (crowding, board share, top stocks, hot sectors, valuation, 国家队净申赎).
 STOCK_STEPS = [
     "national_team_etf",
+    "national_team_holders",
     "ashare_daily",
     "ashare_stock_names",
     "ashare_index",
@@ -5955,6 +5976,7 @@ ORDERED_STEPS = [
     "ashare_sector_fund_flow",
     "index_valuation",
     "national_team_etf",
+    "national_team_holders",
     "derive_basis",
     "repair_basis_annualization",  # fix far L1 days-to-expiry / annualized spikes
     "derive_basis_cont",
@@ -6112,6 +6134,7 @@ def main():
         "ashare_sector_fund_flow": lambda: step_ashare_sector_fund_flow(conn, force=force),
         "index_valuation":         lambda: step_index_valuation(conn, force=force),
         "national_team_etf":       lambda: step_national_team_etf(conn, force=force),
+        "national_team_holders":   lambda: step_national_team_holders(conn, force=force),
         "derive_basis":          lambda: step_compute_basis_daily(conn, force=force),
         "repair_basis_annualization": lambda: step_repair_basis_annualization(conn, force=force),
         "derive_basis_cont":     lambda: step_compute_basis_cont_daily(conn, force=force),

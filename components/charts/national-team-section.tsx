@@ -15,6 +15,8 @@ import {
 } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
 import { NATIONAL_TEAM_UNIVERSE_NOTE } from "@/lib/ma/national-team-universe"
+import NationalTeamIntradayChart from "@/components/charts/national-team-intraday-chart"
+import NationalTeamConfirmCharts from "@/components/charts/national-team-confirm-charts"
 
 type ChartMode = "bar" | "flow" | "scale_chg"
 
@@ -639,7 +641,7 @@ export default function NationalTeamSection() {
             <div className="rounded-lg border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
               暂无观察池份额数据。请在项目根目录运行
               <code className="mx-1 rounded bg-muted px-1.5 py-0.5 text-xs">
-                python scripts/ma/fetch_national_team_etf.py --start 2023-01-01
+                python scripts/ma/fetch_national_team_etf.py --start 2018-01-02
               </code>
               后刷新本页。
             </div>
@@ -776,6 +778,9 @@ export default function NationalTeamSection() {
           )}
         </CardContent>
       </Card>
+
+      <NationalTeamIntradayChart />
+      <NationalTeamConfirmCharts />
     </div>
   )
 }
@@ -834,7 +839,7 @@ function NationalTeamCalcDialog({ onClose }: { onClose: () => void }) {
           <div className="space-y-1.5">
             <p className="font-semibold text-foreground">① 观察池</p>
             <p>
-              基金名称命中沪深300ETF、上证50ETF、中证500ETF、中证1000ETF、科创50ETF、中证A500ETF / A500ETF、中证A50ETF / A50ETF / 中国A50ETF。
+              基金名称命中沪深300ETF、上证50ETF、中证500ETF、中证1000ETF、科创50ETF、中证A500ETF / A500ETF、中证A50ETF / A50ETF / 中国A50ETF，以及名称里带“指数”的同一类宽基，例如中证A500指数ETF。
               名称里再出现增强、成长、价值、红利、ESG、现金流、低波、等权、沪港深、创业板、联接、QDII，或跨境、商品、债券等主题，则剔除。
             </p>
           </div>

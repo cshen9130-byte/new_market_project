@@ -1,8 +1,8 @@
 {
-  "versionCode": 14,
-  "versionName": "1.0.13",
-  "notes": "跟单页可切换当前持仓和跟随持仓。跟随持仓列出跟踪账户的持仓，并显示是否已跟及倍数。",
+  "versionCode": 15,
+  "versionName": "1.0.14",
+  "notes": "量化状态改从上海交易服务器读取，不再经杭州转发。",
   "url": "https://8.154.33.143/app/desk/mom-live-setup.exe",
-  "size": 37313357,
-  "sha256": "6d4276638bd0ef81e92521f2d34e1b53c855d2643d77b6864a18a5ae947e5191"
+  "size": 37317557,
+  "sha256": "816fc1b3388f99802c7c98cce67bf81e226d19bf0b83f58f848118eae481cc18"
 }

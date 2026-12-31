@@ -8,6 +8,22 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { DEFAULT_MOM_BOOK, type MomBookId } from "@/lib/ma/mom-book"
+import { CarryCalcHelpButton } from "./CarryCalcHelpButton"
+import { CarryCalcVersionSwitch } from "./CarryCalcVersionSwitch"
+import { CarryCalcAccountFilter, accountMatchesBook, readCarryCalcBook, writeCarryCalcBook } from "./CarryCalcAccountFilter"
+import {
+  accountTableHelpBlocks,
+  childPaymentsHelpBlocks,
+  fundFlowHelpBlocks,
+  motherPaymentsHelpBlocks,
+  pageHelpBlocks,
+  pendingHelpBlocks,
+  pnlStatsHelpBlocks,
+  ratesHelpBlocks,
+  summaryHelpBlocks,
+  type CarryHelpContext,
+} from "./carry-calc-help"
 
 // ── types ─────────────────────────────────────────────────────────────────────
 
@@ -259,6 +275,7 @@ function MotherPaymentFormRow({
 
 export default function CarryCalcPage() {
   // ── remote state ──────────────────────────────────────────────────────────
+  const [accountBook, setAccountBook] = useState<MomBookId>(DEFAULT_MOM_BOOK)
   const [accounts, setAccounts]   = useState<Account[]>([])
   const [payments, setPayments]   = useState<Payment[]>([])
   const [latestDate, setLatestDate] = useState<string | null>(null)
@@ -323,14 +340,62 @@ export default function CarryCalcPage() {
     }
   }, [])
   useEffect(() => { load() }, [load])
+  useEffect(() => { setAccountBook(readCarryCalcBook()) }, [])
+
+  const chooseAccountBook = (book: MomBookId) => {
+    setAccountBook(book)
+    writeCarryCalcBook(book)
+  }
 
   // ── derived carry ─────────────────────────────────────────────────────────
   const motherRate = useMemo(() => parsePct(motherRateStr) ?? 0.35, [motherRateStr])
   const childRate  = useMemo(() => parsePct(childRateStr)  ?? 0.20, [childRateStr])
-  const carry      = useMemo(
-    () => computeCarry(accounts, payments, motherRate, childRate),
-    [accounts, payments, motherRate, childRate],
+  const bookAccounts = useMemo(
+    () => accounts.filter((account) => accountMatchesBook(account.account, accountBook)),
+    [accounts, accountBook],
   )
+  const bookPayments = useMemo(
+    () => payments.filter((payment) => accountMatchesBook(payment.account, accountBook)),
+    [payments, accountBook],
+  )
+  const bookFundFlows = useMemo(
+    () => fundFlowWithdrawals.filter((row) => accountMatchesBook(row.account, accountBook)),
+    [fundFlowWithdrawals, accountBook],
+  )
+  const bookMotherPayments = accountBook === "rx" ? motherPayments : []
+  const bookMotherPaid = accountBook === "rx" ? totalMotherPaid : 0
+  const carry      = useMemo(
+    () => computeCarry(bookAccounts, bookPayments, motherRate, childRate),
+    [bookAccounts, bookPayments, motherRate, childRate],
+  )
+  const childPaid = useMemo(
+    () => bookPayments.reduce((s, p) => s + p.paidChildCarry, 0),
+    [bookPayments],
+  )
+  const motherPending = motherRate !== 0
+    ? (carry.totalCumNetPnl - bookMotherPaid / motherRate) * motherRate
+    : carry.totalCumNetPnl * motherRate - bookMotherPaid
+  const helpCtx = useMemo<CarryHelpContext>(() => ({
+    selectedDate,
+    motherRate,
+    childRate,
+    accountCount: carry.accountDetails.length,
+    positiveAccountCount: carry.accountDetails.filter((a) => a.adjustedPnl > 0).length,
+    totalCumNetPnl: carry.totalCumNetPnl,
+    totalAdjustedPnl: carry.totalAdjustedPnl,
+    rawProfit: carry.rawProfit,
+    rawLoss: carry.rawLoss,
+    totalProfit: carry.totalProfit,
+    totalLoss: carry.totalLoss,
+    profitLossRatio: carry.profitLossRatio,
+    profitLossThreshold: carry.profitLossThreshold,
+    totalProfitPortion: carry.totalProfitPortion,
+    totalPositiveAdjustedPnl: carry.totalPositiveAdjustedPnl,
+    childCarry: carry.childCarry,
+    totalMotherPaid: bookMotherPaid,
+    childPaid,
+    motherPending,
+  }), [selectedDate, motherRate, childRate, carry, bookMotherPaid, childPaid, motherPending])
 
   // ── save rates ────────────────────────────────────────────────────────────
   const saveRates = async () => {
@@ -505,7 +570,14 @@ export default function CarryCalcPage() {
           </Button>
         </Link>
         <div className="min-w-0 flex-1">
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">业绩报酬测算</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">业绩报酬测算</h1>
+            {!loading && !loadError && !notYetRun && (
+              <CarryCalcHelpButton heading="业绩报酬测算 · 计算说明" blocks={pageHelpBlocks(helpCtx)} />
+            )}
+            <CarryCalcVersionSwitch version="old" book={accountBook} />
+            <CarryCalcAccountFilter book={accountBook} onChange={chooseAccountBook} />
+          </div>
           <div className="mt-1 flex flex-wrap items-center gap-2 sm:gap-3 text-sm">
             <p className="text-muted-foreground text-xs sm:text-sm">
               截至交易日{selectedDate ? <span className="font-medium text-foreground">（{selectedDate}）</span> : ""}
@@ -546,7 +618,10 @@ export default function CarryCalcPage() {
           {/* ── rates editor ──────────────────────────────────────────────── */}
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-semibold">报酬率设置</CardTitle>
+              <div className="flex items-center gap-1.5">
+                <CardTitle className="text-sm font-semibold">报酬率设置</CardTitle>
+                <CarryCalcHelpButton heading="报酬率设置 · 计算说明" blocks={ratesHelpBlocks(helpCtx)} />
+              </div>
             </CardHeader>
             <CardContent>
               <div className="flex flex-wrap items-center gap-4">
@@ -563,7 +638,10 @@ export default function CarryCalcPage() {
           {/* ── payments CRUD ─────────────────────────────────────────────── */}
           <Card>
             <CardHeader className="pb-2 flex flex-row items-center justify-between">
-              <CardTitle className="text-sm font-semibold">子层历史已付业绩报酬记录</CardTitle>
+              <div className="flex items-center gap-1.5">
+                <CardTitle className="text-sm font-semibold">子层历史已付业绩报酬记录</CardTitle>
+                <CarryCalcHelpButton heading="子层历史已付业绩报酬记录 · 计算说明" blocks={childPaymentsHelpBlocks(helpCtx)} />
+              </div>
               <Button
                 size="sm" variant="outline" className="h-7 gap-1 text-xs"
                 onClick={() => { setAddingPayment(true); setNewDraft(EMPTY_DRAFT) }}
@@ -603,7 +681,7 @@ export default function CarryCalcPage() {
                         saving={savingNew}
                       />
                     )}
-                    {payments.map((p) =>
+                    {bookPayments.map((p) =>
                       editingId === p.id ? (
                         <PaymentFormRow
                           key={p.id}
@@ -634,7 +712,7 @@ export default function CarryCalcPage() {
                         </tr>
                       )
                     )}
-                    {payments.length === 0 && !addingPayment && (
+                    {bookPayments.length === 0 && !addingPayment && (
                       <tr><td colSpan={9} className="px-3 py-4 text-center text-xs text-muted-foreground">暂无记录</td></tr>
                     )}
                   </tbody>
@@ -644,10 +722,13 @@ export default function CarryCalcPage() {
           </Card>
 
           {/* ── 提盈验证 ────────────────────────────────────────────────────── */}
-          {fundFlowWithdrawals.length > 0 && (
+          {bookFundFlows.length > 0 && (
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm font-semibold">提盈验证（出入金明细中的提盈记录）</CardTitle>
+                <div className="flex items-center gap-1.5">
+                  <CardTitle className="text-sm font-semibold">提盈验证（出入金明细中的提盈记录）</CardTitle>
+                  <CarryCalcHelpButton heading="提盈验证 · 计算说明" blocks={fundFlowHelpBlocks(helpCtx)} />
+                </div>
                 <p className="text-xs text-muted-foreground mt-0.5">从出入金明细自动计算，以累计取出作为提盈部分，用于核对下方子层历史已付业绩报酬记录是否匹配</p>
               </CardHeader>
               <CardContent className="p-0">
@@ -672,9 +753,9 @@ export default function CarryCalcPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
-                      {fundFlowWithdrawals.map((fw, i) => {
+                      {bookFundFlows.map((fw, i) => {
                         const paidChildCarry = fw.amount * childRate
-                        const manualMatch = payments.find(
+                        const manualMatch = bookPayments.find(
                           (p) => p.account === fw.account && p.carryDate === fw.date
                         )
                         const diff = manualMatch ? Math.abs(manualMatch.profitPortion - fw.amount) : null
@@ -712,7 +793,10 @@ export default function CarryCalcPage() {
           {/* ── account breakdown ──────────────────────────────────────────── */}
           <Card>
             <CardHeader className="pb-2 flex flex-row items-center justify-between">
-              <CardTitle className="text-sm font-semibold">各账户调整后盈亏</CardTitle>
+              <div className="flex items-center gap-1.5">
+                <CardTitle className="text-sm font-semibold">各账户调整后盈亏</CardTitle>
+                <CarryCalcHelpButton heading="各账户调整后盈亏 · 计算说明" blocks={accountTableHelpBlocks(helpCtx)} contentClassName="w-[28rem]" />
+              </div>
               <Button
                 variant="ghost" size="sm" className="h-7 gap-1 text-xs"
                 onClick={() => {
@@ -821,7 +905,10 @@ export default function CarryCalcPage() {
             {/* col 1: 盈亏统计 */}
             <Card className="flex flex-col">
               <CardHeader className="pb-2 pt-4 px-4 lg:px-6">
-                <CardTitle className="text-sm font-semibold">盈亏统计</CardTitle>
+                <div className="flex items-center gap-1.5">
+                  <CardTitle className="text-sm font-semibold">盈亏统计</CardTitle>
+                  <CarryCalcHelpButton heading="盈亏统计 · 计算说明" blocks={pnlStatsHelpBlocks(helpCtx)} contentClassName="w-[28rem]" />
+                </div>
               </CardHeader>
               <CardContent className="px-3 sm:px-4 lg:px-6 pb-4 lg:pb-6 pt-0 flex-1 flex flex-col justify-center gap-3">
                 <div className="overflow-x-auto">
@@ -883,7 +970,10 @@ export default function CarryCalcPage() {
             {/* col 2: 待付计算结果 */}
             <Card>
               <CardHeader className="pb-1 flex flex-row items-center justify-between">
-                <CardTitle className="text-base font-semibold">待付计算结果</CardTitle>
+                <div className="flex items-center gap-1.5">
+                  <CardTitle className="text-base font-semibold">待付计算结果</CardTitle>
+                  <CarryCalcHelpButton heading="待付计算结果 · 计算说明" blocks={pendingHelpBlocks(helpCtx)} align="end" contentClassName="w-[28rem]" />
+                </div>
                 <Button variant="ghost" size="sm" className="h-7 gap-1 text-xs" onClick={() => void load(selectedDate)} disabled={loading}>
                   <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />刷新
                 </Button>
@@ -894,10 +984,10 @@ export default function CarryCalcPage() {
                 <div className="pb-3 space-y-1">
                   <p className="font-medium">母层业绩报酬（待付）</p>
                   {(() => {
-                    const motherPendingCarry = (carry.totalCumNetPnl - totalMotherPaid / motherRate) * motherRate
+                    const motherPendingCarry = (carry.totalCumNetPnl - bookMotherPaid / motherRate) * motherRate
                     return (
                       <p className="text-xs text-muted-foreground font-mono">
-                        （累计净盈亏&nbsp;{fmt(carry.totalCumNetPnl)}&nbsp;−&nbsp;母层已付&nbsp;{fmt(totalMotherPaid)}&nbsp;/&nbsp;{(motherRate * 100).toFixed(1)}%）&nbsp;×&nbsp;{(motherRate * 100).toFixed(1)}%&nbsp;=&nbsp;
+                        （累计净盈亏&nbsp;{fmt(carry.totalCumNetPnl)}&nbsp;−&nbsp;母层已付&nbsp;{fmt(bookMotherPaid)}&nbsp;/&nbsp;{(motherRate * 100).toFixed(1)}%）&nbsp;×&nbsp;{(motherRate * 100).toFixed(1)}%&nbsp;=&nbsp;
                         <span className={`font-semibold ${pnlClass(motherPendingCarry)}`}>{fmt(motherPendingCarry)}</span>
                       </p>
                     )
@@ -921,7 +1011,7 @@ export default function CarryCalcPage() {
                 <div className="pt-3 space-y-1 bg-muted/20 rounded px-3 -mx-3">
                   <p className="font-medium">净业绩报酬（待付）</p>
                   {(() => {
-                    const motherPendingCarry = (carry.totalCumNetPnl - totalMotherPaid / motherRate) * motherRate
+                    const motherPendingCarry = (carry.totalCumNetPnl - bookMotherPaid / motherRate) * motherRate
                     const childPendingCarry  = carry.childCarry
                     const netPending         = motherPendingCarry - childPendingCarry
                     return (
@@ -941,7 +1031,10 @@ export default function CarryCalcPage() {
             {/* col 3: 报酬汇总 */}
             <Card className="flex flex-col">
               <CardHeader className="pb-2 pt-4 px-4 lg:px-6">
-                <CardTitle className="text-base font-semibold">报酬汇总</CardTitle>
+                <div className="flex items-center gap-1.5">
+                  <CardTitle className="text-base font-semibold">报酬汇总</CardTitle>
+                  <CarryCalcHelpButton heading="报酬汇总 · 计算说明" blocks={summaryHelpBlocks(helpCtx)} align="end" />
+                </div>
               </CardHeader>
               <CardContent className="px-3 sm:px-4 lg:px-6 pb-4 lg:pb-6 pt-0 flex-1 flex flex-col justify-center">
                 <div className="overflow-x-auto">
@@ -956,10 +1049,10 @@ export default function CarryCalcPage() {
                   </thead>
                   <tbody className="divide-y divide-border/60">
                     {(() => {
-                      const childPaid = payments.reduce((s, p) => s + p.paidChildCarry, 0)
-                      const motherPending = (carry.totalCumNetPnl - totalMotherPaid / motherRate) * motherRate
+                      const childPaid = bookPayments.reduce((s, p) => s + p.paidChildCarry, 0)
+                      const motherPending = (carry.totalCumNetPnl - bookMotherPaid / motherRate) * motherRate
                       const childPending  = carry.childCarry
-                      const motherTotal = totalMotherPaid + motherPending
+                      const motherTotal = bookMotherPaid + motherPending
                       const childTotal  = childPaid + childPending
                       return (
                         <>
@@ -971,9 +1064,9 @@ export default function CarryCalcPage() {
                           </tr>
                           <tr className="hover:bg-muted/30">
                             <td className="py-3 text-xs font-medium">已付</td>
-                            <td className={`py-3 text-right tabular-nums text-xs ${pnlClass(totalMotherPaid)}`}>{fmt(totalMotherPaid)}</td>
+                            <td className={`py-3 text-right tabular-nums text-xs ${pnlClass(bookMotherPaid)}`}>{fmt(bookMotherPaid)}</td>
                             <td className={`py-3 text-right tabular-nums text-xs ${pnlClass(childPaid)}`}>{fmt(childPaid)}</td>
-                            <td className={`py-3 text-right tabular-nums text-xs ${pnlClass(totalMotherPaid - childPaid)}`}>{fmt(totalMotherPaid - childPaid)}</td>
+                            <td className={`py-3 text-right tabular-nums text-xs ${pnlClass(bookMotherPaid - childPaid)}`}>{fmt(bookMotherPaid - childPaid)}</td>
                           </tr>
                           <tr className="hover:bg-muted/30">
                             <td className="py-3 text-xs font-medium">待付</td>
@@ -994,7 +1087,10 @@ export default function CarryCalcPage() {
           {/* ── 母层历史已付业绩报酬记录 ──────────────────────────────────── */}
           <Card>
             <CardHeader className="pb-2 flex flex-row items-center justify-between">
-              <CardTitle className="text-sm font-semibold">母层历史已付业绩报酬记录</CardTitle>
+              <div className="flex items-center gap-1.5">
+                <CardTitle className="text-sm font-semibold">母层历史已付业绩报酬记录</CardTitle>
+                <CarryCalcHelpButton heading="母层历史已付业绩报酬记录 · 计算说明" blocks={motherPaymentsHelpBlocks(helpCtx)} />
+              </div>
               <Button
                 size="sm" variant="outline" className="h-7 gap-1 text-xs"
                 onClick={() => { setAddingMotherPayment(true); setNewMotherDraft(EMPTY_MOTHER_DRAFT) }}
@@ -1032,7 +1128,7 @@ export default function CarryCalcPage() {
                         saving={savingMotherNew}
                       />
                     )}
-                    {motherPayments.map((p) =>
+                    {bookMotherPayments.map((p) =>
                       editingMotherId === p.id ? (
                         <MotherPaymentFormRow
                           key={p.id}
@@ -1061,14 +1157,14 @@ export default function CarryCalcPage() {
                         </tr>
                       )
                     )}
-                    {motherPayments.length === 0 && !addingMotherPayment && (
+                    {bookMotherPayments.length === 0 && !addingMotherPayment && (
                       <tr><td colSpan={7} className="px-3 py-4 text-center text-xs text-muted-foreground">暂无记录</td></tr>
                     )}
-                    {motherPayments.length > 0 && (
+                    {bookMotherPayments.length > 0 && (
                       <tr className="bg-muted/40 border-t-2 border-border font-semibold">
                         <td colSpan={4} className="px-3 py-2 text-xs font-semibold">合计</td>
                         <td className="px-3 py-2 text-right tabular-nums text-orange-600 dark:text-orange-400">
-                          {fmt(motherPayments.reduce((s, p) => s + p.paidCarry, 0))}
+                          {fmt(bookMotherPayments.reduce((s, p) => s + p.paidCarry, 0))}
                         </td>
                         <td colSpan={2} />
                       </tr>

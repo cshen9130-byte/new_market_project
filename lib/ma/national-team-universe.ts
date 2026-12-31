@@ -10,9 +10,13 @@ export const NATIONAL_TEAM_POS_KEYWORDS = [
   "中证1000ETF",
   "科创50ETF",
   "中证A500ETF",
+  "中证A500指数ETF",
   "A500ETF",
+  "A500指数ETF",
   "中证A50ETF",
+  "中证A50指数ETF",
   "A50ETF",
+  "A50指数ETF",
   "中国A50ETF",
 ] as const
 

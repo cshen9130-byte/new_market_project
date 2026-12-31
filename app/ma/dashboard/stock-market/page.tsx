@@ -32,7 +32,7 @@ type StockMarketTab = "sentiment" | "national-team" | "valuation"
 
 const SUBTITLE: Record<StockMarketTab, string> = {
   "sentiment": "A股市场情绪、成交额集中度与热点板块",
-  "national-team": "泛国家队观察池净申赎、规模与宽基指数对照",
+  "national-team": "泛国家队观察池净申赎、日内行为识别、同步申购与汇金持仓披露",
   "valuation": "宽基指数滚动市盈率、市净率与历史分位",
 }
 

@@ -28,6 +28,7 @@ const PATH_META: Record<string, { title: string; description: string }> = {
   "/ma/dashboard/mom-analysis/account-risk-report": { title: "单账户每日风控", description: "MOM分析" },
   "/ma/dashboard/mom-analysis/trader-analysis": { title: "盘手历史交易复盘", description: "MOM分析" },
   "/ma/dashboard/mom-analysis/carry-calc": { title: "业绩报酬测算", description: "MOM分析" },
+  "/ma/dashboard/mom-analysis/carry-calc/v2": { title: "业绩报酬测算（新版）", description: "MOM分析" },
   "/ma/dashboard/mom-analysis/data-import": { title: "数据导入", description: "MOM分析" },
   "/ma/dashboard/mom-analysis/anomaly-detection": { title: "异常检测", description: "MOM分析" },
   "/ma/dashboard/tools": { title: "小工具", description: "数据处理辅助工具" },

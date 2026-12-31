@@ -59,7 +59,7 @@ export const CHAT_SITE_PAGES: ChatSitePage[] = [
   p("account-dashboard", "我的看板", "/ma/dashboard/account", "我的看板", "any", ["账户看板", "个人看板", "图表订阅", "账户设置"]),
   p("event-calendar", "事件日历", "/ma/dashboard/event-calendar", "事件日历", "any", ["财经日历", "宏观日历", "经济日历"]),
   p("macro", "宏观市场", "/ma/dashboard/macro-market", "宏观市场", "any", ["宏观", "PCA", "货币信用", "FOMC", "CPI", "全球", "美国", "失业", "FedWatch"]),
-  p("stock", "股票市场", "/ma/dashboard/stock-market", "股票市场", "any", ["股票", "A股", "拥挤度", "国家队", "净申赎", "观察池"]),
+  p("stock", "股票市场", "/ma/dashboard/stock-market", "股票市场", "any", ["股票", "A股", "拥挤度", "国家队", "净申赎", "观察池", "日内", "大单", "放量", "汇金", "证金", "同步申购", "逆市申购"]),
   p("stock-valuation", "指数估值", "/ma/dashboard/stock-market?tab=valuation", "股票市场 → 估值", "any", ["指数估值", "市盈率", "市净率", "历史分位", "PE分位", "PB分位", "沪深300估值"]),
   p("futures", "期货市场", "/ma/dashboard/futures-market", "期货市场", "any", ["期货", "南华", "商品期货"]),
   p("options", "期权市场", "/ma/dashboard/options-market", "期权市场", "any", ["期权"]),
@@ -99,7 +99,8 @@ export const CHAT_SITE_PAGES: ChatSitePage[] = [
     ["主观vs量化", "主观 vs 量化", "量化 vs 主观", "主观量化", "量化主观", "quant vs subjective", "主观和量化"],
   ),
   p("mom-quant-strategy", "量化策略分析", "/ma/dashboard/mom-analysis/trader-analysis?tab=quant-strategy", "MOM分析 → 盘手历史交易复盘 → 量化策略分析", "mom", ["量化策略", "横向对比"]),
-  p("mom-carry", "业绩报酬测算", "/ma/dashboard/mom-analysis/carry-calc", "MOM分析 → 业绩报酬测算", "mom", ["提成", "报酬测算"]),
+  p("mom-carry", "业绩报酬测算", "/ma/dashboard/mom-analysis/carry-calc", "MOM分析 → 业绩报酬测算", "mom", ["提成", "报酬测算", "旧版"]),
+  p("mom-carry-v2", "业绩报酬测算（新版）", "/ma/dashboard/mom-analysis/carry-calc/v2", "MOM分析 → 业绩报酬测算 → 新版", "mom", ["提成", "报酬测算", "新版"]),
   p("mom-data-import", "数据导入", "/ma/dashboard/mom-analysis/data-import", "MOM分析 → 数据导入", "mom", ["导入核算"]),
   p("mom-anomaly", "异常监测", "/ma/dashboard/mom-analysis/anomaly-detection", "MOM分析 → 异常监测", "mom", ["异常检测"]),
 

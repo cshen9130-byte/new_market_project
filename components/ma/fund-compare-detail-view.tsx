@@ -423,8 +423,6 @@ export function FundCompareDetailView({
     })
   }
 
-  const activeSeries = fundSeries.filter((s) => visibleFunds.has(s.beian_hao))
-
   function toggleAllFunds(selectAll: boolean) {
     setVisibleFunds(selectAll ? new Set(compare.funds.map((f) => f.beian_hao)) : new Set())
     if (selectAll) setBenchVisible(true)
@@ -443,20 +441,31 @@ export function FundCompareDetailView({
 
   const benchLabel = `${BENCHMARK_OPTIONS.find((b) => b.key === appliedBench)?.label ?? "基准"}(基准)`
 
-  const alignedChartBench = useMemo(() => {
-    const isNavMode = chartMode === "nav"
-    const displaySeries = activeSeries.map((s) => resampleSeries(s, filterFreq))
-    const displayBench = {
+  const freqFundSeries = useMemo(
+    () => fundSeries.map((s) => resampleSeries(s, filterFreq)),
+    [fundSeries, filterFreq],
+  )
+  const freqActiveSeries = useMemo(
+    () => freqFundSeries.filter((s) => visibleFunds.has(s.beian_hao)),
+    [freqFundSeries, visibleFunds],
+  )
+  const freqBenchSeries = useMemo(
+    (): BenchSeries => ({
       returnPoints: filterPointsByFrequency(benchSeries.returnPoints, filterFreq),
       navPoints: filterPointsByFrequency(benchSeries.navPoints, filterFreq),
-    }
-    const fundStart = earliestFundStartDate(displaySeries, isNavMode)
-    return fundStart ? clipAndRebaseBenchmark(displayBench, fundStart) : displayBench
-  }, [activeSeries, benchSeries, chartMode, filterFreq])
+    }),
+    [benchSeries, filterFreq],
+  )
+
+  const alignedChartBench = useMemo(() => {
+    const isNavMode = chartMode === "nav"
+    const fundStart = earliestFundStartDate(freqActiveSeries, isNavMode)
+    return fundStart ? clipAndRebaseBenchmark(freqBenchSeries, fundStart) : freqBenchSeries
+  }, [freqActiveSeries, freqBenchSeries, chartMode])
 
   const chartOption = useMemo(() => {
     const isNavMode = chartMode === "nav"
-    const displaySeries = activeSeries.map((s) => resampleSeries(s, filterFreq))
+    const displaySeries = freqActiveSeries
     const alignedBench = alignedChartBench
 
     const dates = new Set<string>()
@@ -612,7 +621,7 @@ export function FundCompareDetailView({
           },
       series,
     }
-  }, [activeSeries, alignedChartBench, appliedBench, benchVisible, chartMode, benchLabel, filterFreq])
+  }, [freqActiveSeries, alignedChartBench, appliedBench, benchVisible, chartMode, benchLabel])
 
   return (
     <div className="flex flex-col min-h-0">
@@ -764,7 +773,7 @@ export function FundCompareDetailView({
           )}
 
           <div className="flex flex-wrap gap-x-4 gap-y-2 mb-4">
-            {fundSeries.map((s, idx) => {
+            {freqFundSeries.map((s, idx) => {
               const visible = visibleFunds.has(s.beian_hao)
               const color = LINE_COLORS[idx % LINE_COLORS.length]
               const isNavMode = chartMode === "nav"
@@ -820,7 +829,7 @@ export function FundCompareDetailView({
             <div className="h-[360px] flex items-center justify-center text-sm text-muted-foreground">
               点击「开始分析」查看收益对比
             </div>
-          ) : activeSeries.every((s) => (chartMode === "nav" ? s.navPoints : s.returnPoints).length === 0)
+          ) : freqActiveSeries.every((s) => (chartMode === "nav" ? s.navPoints : s.returnPoints).length === 0)
             && !(benchVisible && appliedBench && (chartMode === "nav" ? alignedChartBench.navPoints : alignedChartBench.returnPoints).length > 0) ? (
             <div className="h-[360px] flex items-center justify-center text-sm text-muted-foreground">
               暂无足够净值数据
@@ -836,7 +845,7 @@ export function FundCompareDetailView({
       <div className="flex-shrink-0">
         <FundCompareMetricsTable
         analyzed={analyzed}
-        funds={fundSeries
+        funds={freqFundSeries
           .filter((s) => visibleFunds.has(s.beian_hao))
           .map((s) => ({
             beian_hao: s.beian_hao,
@@ -844,11 +853,11 @@ export function FundCompareDetailView({
             returnPoints: s.returnPoints,
           }))}
         benchmark={
-          appliedBench && benchSeries.returnPoints.length > 0
+          appliedBench && freqBenchSeries.returnPoints.length > 0
             ? {
                 key: appliedBench,
                 label: benchLabel.replace("(基准)", ""),
-                returnPoints: benchSeries.returnPoints,
+                returnPoints: freqBenchSeries.returnPoints,
               }
             : null
         }
@@ -905,7 +914,7 @@ export function FundCompareDetailView({
         analyzed={analyzed}
         appliedFrom={appliedFrom}
         appliedTo={appliedTo}
-        funds={fundSeries
+        funds={freqFundSeries
           .filter((s) => visibleFunds.has(s.beian_hao))
           .map((s) => ({
             beian_hao: s.beian_hao,
@@ -916,7 +925,7 @@ export function FundCompareDetailView({
 
       <FundCompareDrawdownChart
         analyzed={analyzed}
-        funds={fundSeries
+        funds={freqFundSeries
           .filter((s) => visibleFunds.has(s.beian_hao))
           .map((s) => ({
             beian_hao: s.beian_hao,
@@ -924,11 +933,11 @@ export function FundCompareDetailView({
             returnPoints: s.returnPoints,
           }))}
         benchmark={
-          appliedBench && benchSeries.returnPoints.length > 0
+          appliedBench && freqBenchSeries.returnPoints.length > 0
             ? {
                 key: appliedBench,
                 label: BENCHMARK_OPTIONS.find((b) => b.key === appliedBench)?.label ?? "基准",
-                returnPoints: benchSeries.returnPoints,
+                returnPoints: freqBenchSeries.returnPoints,
               }
             : null
         }
@@ -938,7 +947,7 @@ export function FundCompareDetailView({
         analyzed={analyzed}
         appliedFrom={appliedFrom}
         appliedTo={appliedTo}
-        funds={fundSeries
+        funds={freqFundSeries
           .filter((s) => visibleFunds.has(s.beian_hao))
           .map((s) => ({
             beian_hao: s.beian_hao,
@@ -946,11 +955,11 @@ export function FundCompareDetailView({
             returnPoints: s.returnPoints,
           }))}
         benchmark={
-          appliedBench && benchSeries.returnPoints.length > 0
+          appliedBench && freqBenchSeries.returnPoints.length > 0
             ? {
                 key: appliedBench,
                 label: BENCHMARK_OPTIONS.find((b) => b.key === appliedBench)?.label ?? "基准",
-                returnPoints: benchSeries.returnPoints,
+                returnPoints: freqBenchSeries.returnPoints,
               }
             : null
         }
